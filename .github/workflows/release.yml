@@ -111,7 +111,7 @@ jobs:
         if: github.event_name != 'workflow_dispatch' || inputs.cache
         with:
           # release profile や feature を変えて依存が全部作り直しになるときは上げる
-          prefix-key: v2-rust-release
+          prefix-key: v3-rust-release
           shared-key: ${{ matrix.target }}
           # tag の run が保存した cache はほかの run から読めないので、保存は dev だけ
           save-if: ${{ github.ref == 'refs/heads/dev' }}
