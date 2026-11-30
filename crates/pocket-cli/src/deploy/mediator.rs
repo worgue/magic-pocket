@@ -1,4 +1,4 @@
-//! managed secret の用意 (Python 版 `pocket_cli/mediator.py` と `migrations.py` の ensure)。
+//! managed secret の用意 (Python 版 `mediator.py` と `migrations.py` の ensure)。
 //!
 //! deploy は container の stack を作る前に [`ensure_pocket_managed_secrets`] を呼ぶ:
 //!

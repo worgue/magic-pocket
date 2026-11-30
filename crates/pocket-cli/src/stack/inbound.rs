@@ -1,4 +1,4 @@
-//! SES 受信の stack (Python 版 `pocket_cli/resources/inbound_template.py` と
+//! SES 受信の stack (Python 版 `resources/inbound_template.py` と
 //! `InboundStack` / `InboundDomainStack`)。
 //!
 //! この 2 種は Jinja2 の template を持たず、dict を組んで `json.dumps(indent=2)` した

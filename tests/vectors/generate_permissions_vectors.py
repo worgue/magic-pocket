@@ -1,18 +1,19 @@
 """`pocket permissions` の出力の共有 test vector を生成する (`just vectors`)。
 
-settings の vector と同じ入力 (toml × その stages) について、Python 版の
-`pocket permissions list` (text / json)・`role-names`・`roles` の stdout を
-`tests/data/permissions_vectors/<group>/<名前>.<stage>.json` に書く。Rust 版
+settings の vector と同じ入力 (toml × その stages) について、`pocket permissions list`
+(text / json)・`role-names`・`roles` の stdout を
+`tests/data/permissions_vectors/<group>/<名前>.<stage>.json` に書く。CLI
 (`pocket permissions`) は同じ入力から同じ文字列を出すことを確かめる
 (`crates/pocket-cli/src/permissions.rs` のテスト)。
 
-- `roles` は `--account-id` に固定の fake を渡す (sts を呼ばない)。Context の外部入力は
-  settings の vector と同じ fake で、SM の managed secret は全 stage で「作成済み」に
-  する (template の vector と同じ)。使った値を `external` に同梱する。Context を組めない
-  入力は `roles` を null にする
-- `groups` は付与した action group の名前 (Rust の判定がずれていないかを、出力が
-  たまたま同じになる場合も含めて確かめる。網羅の検査は
-  `tests/test_permissions_vectors.py`)
+- `groups` (付与した action group の名前)・`list_text`・`list_json`・`role_names` は
+  runtime の `pocket.permissions` から作る。group の網羅の検査は
+  `tests/test_permissions_vectors.py`
+- `roles` は固定の期待値。生成器は commit 済みの値をそのまま残し、新しい入力には空文字
+  (Context を組めない入力には null) を置く。値は
+  `POCKET_UPDATE_VECTORS=1 cargo test` (`just vectors` が続けて実行する) が書く
+- Context の外部入力は settings の vector と同じ fake で、SM の managed secret は
+  全 stage で「作成済み」にする。使った値を `external` に同梱する
 
 `--check` は書かずに、commit 済みの vector と一致するか (不足・余分を含む) を見る。
 """
@@ -23,7 +24,6 @@ import json
 from pathlib import Path
 
 import click
-from click.testing import CliRunner
 from generate_settings_vectors import (
     REPO_ROOT,
     _place_managed_assets,
@@ -32,10 +32,10 @@ from generate_settings_vectors import (
     isolated_load,
     iter_inputs,
 )
-from pocket_cli.cli.permissions_cli import permissions
 from pydantic import ValidationError
 
-from pocket.permissions import _enabled_groups
+from pocket.context import Context
+from pocket.permissions import _enabled_groups, compute_actions, external_role_names
 from pocket.settings import Settings
 from pocket.utils import tomllib
 
@@ -43,45 +43,37 @@ OUT_DIR = REPO_ROOT / "tests/data/permissions_vectors"
 FAKE_ACCOUNT = "123456789012"
 
 
-def _stdout(args: list[str]) -> str:
-    result = CliRunner().invoke(permissions, args, catch_exceptions=False)
-    if result.exit_code != 0:
-        raise click.ClickException(
-            "pocket permissions %s が失敗しました:\n%s"
-            % (" ".join(args), result.output)
-        )
-    return result.stdout
-
-
-def _roles_stdout(stage: str) -> str | None:
-    """`roles` の stdout。Context を組めない入力は None"""
+def _roles(settings: Settings, path: Path) -> str | None:
+    """`roles` の値 (commit 済みの固定値。新しい入力は空文字、組めない入力は None)"""
     try:
-        return _stdout(["roles", "--stage", stage, "--account-id", FAKE_ACCOUNT])
+        # 外部入力 (secret の ARN) を fake に引かせ、`external` に記録する
+        Context.from_settings(settings).model_dump(mode="json")
     except (ValueError, RuntimeError, ValidationError):
         return None
+    if path.is_file():
+        return json.loads(path.read_text(encoding="utf-8"))["roles"]
+    return ""
 
 
-def build_vector(toml_path: Path, stage: str, context: dict) -> dict:
+def build_vector(toml_path: Path, stage: str, context: dict, path: Path) -> dict:
     data = tomllib.loads(toml_path.read_text(encoding="utf-8"))
     with isolated_load(toml_path, context):
-        groups = _enabled_groups(Settings.from_toml(stage=stage))
-        list_text = _stdout(["list", "--stage", stage])
-        list_json = _stdout(["list", "--stage", stage, "--format", "json"])
-        role_names = _stdout(["role-names", "--stage", stage])
+        settings = Settings.from_toml(stage=stage)
         dir_files = _place_managed_assets(data)
         with fake_external(True) as external:
-            roles = _roles_stdout(stage)
+            roles = _roles(settings, path)
         external = {**external, "dir_files": dir_files}
+    actions = compute_actions(settings)
     return {
         "input": toml_path.relative_to(REPO_ROOT).as_posix(),
         "stage": stage,
         "context": context,
         "external": external,
         "account_id": FAKE_ACCOUNT,
-        "groups": groups,
-        "list_text": list_text,
-        "list_json": list_json,
-        "role_names": role_names,
+        "groups": _enabled_groups(settings),
+        "list_text": "".join(action + "\n" for action in actions),
+        "list_json": json.dumps({"actions": actions}, indent=2) + "\n",
+        "role_names": json.dumps(external_role_names(settings), indent=2) + "\n",
         "roles": roles,
     }
 
@@ -96,8 +88,8 @@ def expected_files() -> dict[Path, str]:
         text = path.read_text(encoding="utf-8")
         context = input_context(text)
         for stage in tomllib.loads(text)["general"]["stages"]:
-            vector = build_vector(path, stage, context)
-            files[OUT_DIR / group / ("%s.%s.json" % (name, stage))] = render(vector)
+            out = OUT_DIR / group / ("%s.%s.json" % (name, stage))
+            files[out] = render(build_vector(path, stage, context, out))
     return files
 
 

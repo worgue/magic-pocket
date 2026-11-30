@@ -1,4 +1,4 @@
-//! Lambda function の書き込み (Python 版 `pocket_cli/resources/aws/lambdahandler.py` の
+//! Lambda function の書き込み (Python 版 `resources/aws/lambdahandler.py` の
 //! update / wait_update / 環境変数の更新と、`Container.ensure_post_deploy_state`)。
 
 use std::collections::BTreeMap;

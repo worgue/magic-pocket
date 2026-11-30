@@ -1,4 +1,4 @@
-//! `pocket permissions`: Python 版 `pocket permissions` (`pocket_cli/cli/permissions_cli.py`)。
+//! `pocket permissions`: Python 版 `pocket permissions` (`cli/permissions_cli.py`)。
 //!
 //! - `list`: pocket.toml の構成から deploy に必要な AWS IAM Action を出す
 //!   (表と判定は Python の `pocket/permissions.py` の写し)
@@ -416,7 +416,10 @@ mod tests {
     use magic_pocket_settings::LoadContext;
 
     use super::*;
-    use crate::stack::testing::{context, read_json, read_text, repo_root};
+    use crate::stack::render::sort_keys;
+    use crate::stack::testing::{
+        context, pretty, read_json, read_text, repo_root, update_vectors, write_text,
+    };
 
     fn vector_paths() -> Vec<PathBuf> {
         fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -454,12 +457,12 @@ mod tests {
     }
 
     #[test]
-    fn test_outputs_match_python() {
+    fn test_outputs_match_vectors() {
         let paths = vector_paths();
         assert!(!paths.is_empty(), "permissions vector がありません");
         let mut roles_checked = 0;
         for path in paths {
-            let vector = read_json(&path);
+            let mut vector = read_json(&path);
             let name = path.display();
             let settings = settings(&vector);
             assert_eq!(
@@ -482,17 +485,30 @@ mod tests {
                 vector["role_names"].as_str().expect("role_names"),
                 "{name}: role-names"
             );
-            let Some(expected) = vector["roles"].as_str() else {
+            // Context を組めない入力 (roles が null) は対象外
+            if !vector["roles"].is_string() {
                 continue;
-            };
+            }
             let ctx = context(&repo_root(), &vector);
             let stage = vector["stage"].as_str().expect("stage");
             let account = vector["account_id"].as_str().expect("account_id");
             let actual = roles_output(&ctx, stage, account, None).expect("roles");
-            assert_eq!(actual, expected, "{name}: roles");
+            if update_vectors() {
+                vector["roles"] = Json::from(actual);
+                write_text(&path, &pretty(&sort_keys(vector)));
+                continue;
+            }
+            assert_eq!(
+                actual,
+                vector["roles"].as_str().expect("roles"),
+                "{name}: roles"
+            );
             roles_checked += 1;
         }
-        assert!(roles_checked > 0, "roles の vector がありません");
+        assert!(
+            update_vectors() || roles_checked > 0,
+            "roles の vector がありません"
+        );
     }
 
     #[test]

@@ -1,9 +1,7 @@
 """SecretsManager / SSM Parameter Store への単一値 I/O 共通ヘルパー。
 
-`Rds._write/_read/_delete_credential_from_store` と
-`StoredUserSecretStore` (stored user secret の per-name CRUD) に重複していた
+`StoredUserSecretStore` (stored user secret の per-name CRUD) 等が使う
 「create or put / get / delete (+NotFound 握り)」を集約する。
-CLI (pocket_cli) と runtime (pocket) の両方から使うため pocket 側に置く。
 
 クライアントは各関数内で ``boto3.client("ssm" / "secretsmanager", region_name=region)``
 を都度生成する。store 分岐ごとに **リテラルの service 名** と **service 専用の変数名**

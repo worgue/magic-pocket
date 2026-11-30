@@ -56,29 +56,20 @@ localhost:8000 でDjangoが動くことを確認してください。
 # [django] extra を付ける (django-storages 等の Django 向け依存が入る)
 uv add django-environ psycopg "magic-pocket[django]"
 
-# deploy CLI (`pocket` コマンド)。デプロイ時のみ必要なので dev グループ推奨
-uv add --dev magic-pocket-cli
+# CLI (`pocket` コマンド)。単一のバイナリで、~/.local/bin/pocket に入る。
+# X.Y.Z は magic-pocket と同じ版 (uv.lock の版) を指定する
+curl -fsSL https://github.com/worgue/magic-pocket/raw/main/install.sh | sh -s -- X.Y.Z
 ```
 
 !!! note "パッケージ構成"
-    `magic-pocket` は Lambda runtime ライブラリ、`magic-pocket-cli` は
-    `pocket` コマンドを提供する deploy CLI です。CLI は Lambda image には不要です。
-    Django を使わないプロジェクト (Rust backend 等) は extra なしの
-    `magic-pocket` で CLI が動作します (`pocket django` サブコマンドのみ
-    `magic-pocket[django]` が必要)。
+    `magic-pocket` は Lambda runtime ライブラリ、`pocket` コマンドは Python の要らない
+    単一のバイナリです。CLI は Lambda image には不要です。
+    Django を使わないプロジェクト (Rust backend 等) でも同じ CLI を使います。
 
-!!! tip "CLI を `uv tool install` で入れる / 更新する場合"
-    project の dev 依存ではなく tool として入れる場合 (CI での pin 等) は、
-    Django プロジェクトなら **`--with` で `[django]` extra 付きの runtime を同じ版で指定**してください。
-    `magic-pocket-cli` だけを入れると Django が入らず、`pocket django deploy` が
-    「django が必要です」で止まります。
-
-    ```bash
-    uv tool install "magic-pocket-cli==X.Y.Z" --with "magic-pocket[django]==X.Y.Z"
-    ```
-
-    版を上げるときも同じ形で、両方の版を揃えて入れ直します
-    (runtime 側は project の `uv.lock` の版と揃えるのが安全です)。
+!!! tip "CLI の版を揃える"
+    CLI は project の `magic-pocket` と同じ版を入れてください。版を上げるときも、同じ
+    コマンドに新しい版を渡して入れ直します。置き場所や CI での入れ方は
+    [コマンドライン - 導入](guide/cli.md#install) を参照してください。
 
 !!! note "psycopgについて"
     macで開発している場合、`uv add "psycopg[binary]"` が必要になることがあります。
@@ -107,7 +98,7 @@ uv add --dev magic-pocket-cli
     ```
 
 ```bash
-uv run pocket django init
+pocket django init
 ```
 
 ### 生成される pocket.toml
@@ -201,7 +192,7 @@ ALLOWED_HOSTS = env.list("ALLOWED_HOSTS")
 
 ```bash
 export NEON_API_KEY=あなたのNeon APIキー
-uv run pocket resource neon store-url --stage=dev
+pocket resource neon store-url --stage=dev
 ```
 
 !!! info "NEON_API_KEY が要るのはこのコマンドだけ"
@@ -215,18 +206,18 @@ uv run pocket resource neon store-url --stage=dev
 
 ```bash
 # デプロイ（インフラ構築 + コンテナイメージの作成・アップロード）
-uv run pocket deploy --stage=dev
+pocket deploy --stage=dev
 
 # Djangoの初期設定
-uv run pocket django manage migrate --stage=dev
-uv run pocket django manage collectstatic --noinput --stage=dev
-uv run pocket django manage createsuperuser --username=admin --email=admin@example.com --noinput --stage=dev
+pocket django manage migrate --stage=dev
+pocket django manage collectstatic --noinput --stage=dev
+pocket django manage createsuperuser --username=admin --email=admin@example.com --noinput --stage=dev
 ```
 
 自動生成されたシークレット（superuserのパスワード等）は以下で確認できます。
 
 ```bash
-uv run pocket resource container secrets list --stage=dev --show-values
+pocket resource container secrets list --stage=dev --show-values
 ```
 
 ### prod環境
@@ -234,11 +225,11 @@ uv run pocket resource container secrets list --stage=dev --show-values
 同じコマンドで `--stage=prod` に変えるだけです。環境・シークレットは全て別になります。
 
 ```bash
-uv run pocket resource neon store-url --stage=prod
-uv run pocket deploy --stage=prod
-uv run pocket django manage migrate --stage=prod
-uv run pocket django manage collectstatic --noinput --stage=prod
-uv run pocket django manage createsuperuser --username=admin --email=admin@example.com --noinput --stage=prod
+pocket resource neon store-url --stage=prod
+pocket deploy --stage=prod
+pocket django manage migrate --stage=prod
+pocket django manage collectstatic --noinput --stage=prod
+pocket django manage createsuperuser --username=admin --email=admin@example.com --noinput --stage=prod
 ```
 
 !!! success "デプロイ完了"

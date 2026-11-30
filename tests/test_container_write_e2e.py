@@ -2,8 +2,8 @@
 
 部品の入口は非表示の `pocket deploy-parts` (通しの deploy は moto で作れない
 stack で止まるため、部品ごとに通す)。
-Rust が書いたものを Python 版の実装で読み、Python 版が書いたものを Rust が壊さないことを
-見る (同じ store / stack を両方の CLI が扱う移行期間の前提)。
+Rust が書いた secret を runtime (Lambda に同梱する `pocket`) で読めること、Python 版 CLI
+(0.49 まで) が書いた secret を Rust が壊さないことを見る。
 
 moto の CloudFormation は Lambda / API Gateway を含む template を作れないので、stack の
 作成・更新は handler の無い container で通す。Lambda の更新は、function と stack を
@@ -24,7 +24,7 @@ import pytest
 
 REGION = "ap-southeast-1"
 
-# Python 版の実装で managed secret を読む (pocket_key → {key: 値})
+# runtime の実装で managed secret を読む (pocket_key → {key: 値})
 _PY_READ = """
 import json, sys
 from pocket.context import Context
@@ -32,23 +32,6 @@ ctx = Context.from_toml(stage=sys.argv[1])
 views = ([ctx.secrets] if ctx.secrets else [])
 views += [c.secrets for c in ctx.container.values() if c.secrets]
 print(json.dumps({v.pocket_key: v.pocket_store.secrets for v in views}, sort_keys=True))
-"""
-
-# Python 版の実装で managed secret を用意する
-_PY_ENSURE = """
-import sys
-from pocket.context import Context
-from pocket_cli.mediator import Mediator
-Mediator(Context.from_toml(stage=sys.argv[1])).ensure_pocket_managed_secrets()
-"""
-
-# Python 版の実装で container の stack の状態を判定する
-_PY_STACK_STATUS = """
-import sys
-from pocket.context import Context
-from pocket_cli.resources.aws.cloudformation import ContainerStack
-ctx = Context.from_toml(stage=sys.argv[1])
-print(ContainerStack(ctx.container[sys.argv[2]]).status)
 """
 
 
@@ -122,6 +105,12 @@ def _context(pocket_rs, root: Path) -> dict:
     return json.loads(result.stdout)
 
 
+def _status(pocket_rs, root: Path) -> str:
+    result = _rs(pocket_rs, root, "resource", "container", "status", "--stage", "prod")
+    assert result.returncode == 0, result.stderr
+    return result.stderr.strip().splitlines()[-1]
+
+
 def _secrets_toml(project: str, store: str, *, extra_key: bool = True) -> str:
     managed = [
         'SECRET_KEY = { type = "password", options = { length = 50 } }',
@@ -139,7 +128,7 @@ def _secrets_toml(project: str, store: str, *, extra_key: bool = True) -> str:
 
 
 @pytest.mark.parametrize("store", ["sm", "ssm"])
-def test_secrets_written_by_rust_are_read_by_python(tmp_path, pocket_rs, store):
+def test_secrets_written_by_rust_are_read_by_runtime(tmp_path, pocket_rs, store):
     project = f"rswrite{store}"
     root = _project(tmp_path, _secrets_toml(project, store))
     result = _part(pocket_rs, root, "secrets")
@@ -173,11 +162,45 @@ def test_secrets_written_by_rust_are_read_by_python(tmp_path, pocket_rs, store):
     assert after == secrets
 
 
+def _put_python_secrets(endpoint: str, project: str, store: str) -> None:
+    """Python 版 CLI が書いた managed secret を、同じ名前・同じ形で置く"""
+    values = {
+        f"prod-{project}-pocket": {"SHARED_TOKEN": "a" * 64},
+        f"prod-{project}-main-pocket": {
+            "SECRET_KEY": "=+l*4qlw*kiy09@zf)(dervb+s!1qr%g=2ul$_v(s6&quclc)c",
+            "SIGNING": {
+                "pem": base64.b64encode(b"vector pem").decode(),
+                "pub": base64.b64encode(b"vector pub").decode(),
+            },
+            "EXTRA": "$8#3m_ekiibe&w0i",
+        },
+    }
+    if store == "sm":
+        sm = _client("secretsmanager", endpoint)
+        for name, value in values.items():
+            body = json.dumps({"prod": {project: value}})
+            sm.create_secret(Name=name, SecretString=body)
+        return
+    ssm = _client("ssm", endpoint)
+    for name, keys in values.items():
+        for key, value in keys.items():
+            parts = value if isinstance(value, dict) else {"": value}
+            for part, text in parts.items():
+                ssm.put_parameter(
+                    Name="/" + "/".join(filter(None, (name, key, part))),
+                    Value=text,
+                    Type="SecureString",
+                    Overwrite=True,
+                )
+
+
 @pytest.mark.parametrize("store", ["sm", "ssm"])
-def test_secrets_created_by_python_are_kept_by_rust(tmp_path, pocket_rs, store):
+def test_secrets_created_by_python_are_kept_by_rust(
+    tmp_path, pocket_rs, moto_endpoint, store
+):
     project = f"pywrite{store}"
     root = _project(tmp_path, _secrets_toml(project, store))
-    _py(pocket_rs, root, _PY_ENSURE)
+    _put_python_secrets(moto_endpoint, project, store)
     before = _py_secrets(pocket_rs, root)
     assert set(before[f"prod-{project}-main-pocket"]) == {
         "SECRET_KEY",
@@ -285,8 +308,7 @@ def test_container_stack_create_and_update(tmp_path, pocket_rs, moto_endpoint):
     assert set(_py_secrets(pocket_rs, root)[f"prod-{project}-main-pocket"]) == {
         "SECRET_KEY"
     }
-    # Python 版も、Rust が作った stack を最新と判定する
-    assert _py(pocket_rs, root, _PY_STACK_STATUS, "main").strip() == "COMPLETED"
+    assert _status(pocket_rs, root) == "Container is working!!!"
 
     # template が同じなら stack を更新しない
     result = _part(pocket_rs, root, "container-update", "--container", "main")
@@ -297,14 +319,14 @@ def test_container_stack_create_and_update(tmp_path, pocket_rs, moto_endpoint):
     policy = "arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess"
     changed = body + f'\n[container.main.iam]\nmanaged_policy_arns = ["{policy}"]\n'
     _project(tmp_path, _toml(project, changed + secrets))
-    assert _py(pocket_rs, root, _PY_STACK_STATUS, "main").strip() == "REQUIRE_UPDATE"
+    assert _status(pocket_rs, root) == "Container stack status: REQUIRE_UPDATE"
     result = _part(pocket_rs, root, "container-update", "--container", "main")
     assert result.returncode == 0, result.stderr + result.stdout
     assert "Update stack" in result.stdout
     updated = _stack_tag(cfn, name, "pocket:template_hash")
     assert updated != created
     assert updated == _template_hash(pocket_rs, root)
-    assert _py(pocket_rs, root, _PY_STACK_STATUS, "main").strip() == "COMPLETED"
+    assert _status(pocket_rs, root) == "Container is working!!!"
 
 
 def test_container_update_replaces_image_and_syncs_deploy_hash(

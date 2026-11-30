@@ -1,10 +1,10 @@
-"""`pocket context` (Python 版) と `pocket context` の出力が一致すること。
+"""`pocket context` の出力が runtime の `pocket.context` と一致すること。
 
-代表的な fixture を project dir (pocket.toml + pyproject.toml) に置き、両方の CLI を
-moto server 向けの同じ環境で実行して stdout をバイト単位で比べる。Route53 の
-hosted zone と、一部の managed secret (Secrets Manager) は moto に作っておく
-(作っていない secret は「未作成」の経路を通る)。pocket のバイナリは
-tests/conftest.py の fixture が cargo build する。
+代表的な fixture を project dir (pocket.toml + pyproject.toml) に置き、Rust 版 CLI と
+runtime の Context を moto server 向けの同じ環境で読み、stdout とマスクした JSON を
+バイト単位で比べる。Route53 の hosted zone と、一部の managed secret
+(Secrets Manager) は moto に作っておく (作っていない secret は「未作成」の経路を通る)。
+pocket のバイナリは tests/conftest.py の fixture が cargo build する。
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import sys
+from importlib.metadata import version
 from pathlib import Path
 
 import boto3
@@ -35,6 +36,14 @@ _CONTEXT_ENV = (
     "FORGE_PERMISSIONS_BOUNDARY_ARN",
     "AWS_LAMBDA_FUNCTION_NAME",
 )
+
+_PY_CONTEXT = """
+import json, sys
+from pocket.context import Context
+from pocket.utils import mask_secret_values
+context = Context.from_toml(stage=sys.argv[1])
+print(json.dumps(mask_secret_values(context.model_dump(mode="json")), indent=2))
+"""
 
 HOSTED_ZONES = ("example.com", "sandbox.magic-pocket.example.com", "project.com")
 # moto に作っておく managed secret (SecretId = pocket_key)。作らないものは未作成
@@ -111,20 +120,13 @@ def _env(pocket_rs, extra: dict[str, str]) -> dict[str, str]:
 
 
 @pytest.mark.parametrize(("toml", "stage", "extra_env"), CASES)
-def test_context_output_matches_python(
+def test_context_output_matches_runtime(
     tmp_path, pocket_rs, moto_aws, toml, stage, extra_env
 ):
     root = _project(tmp_path, toml)
     env = _env(pocket_rs, extra_env)
     py = subprocess.run(  # noqa: S603 sys.executable + 固定スクリプト
-        [
-            sys.executable,
-            "-c",
-            "from pocket_cli.cli.main_cli import main; main()",
-            "context",
-            "--stage",
-            stage,
-        ],
+        [sys.executable, "-c", _PY_CONTEXT, stage],
         cwd=root,
         env=env,
         capture_output=True,
@@ -142,16 +144,10 @@ def test_context_output_matches_python(
     assert rs.stdout == py.stdout
 
 
-def test_version_matches_python(pocket_rs_bin):
-    py = subprocess.run(  # noqa: S603 sys.executable + 固定スクリプト
-        [sys.executable, "-c", "from pocket_cli.cli.main_cli import main; main()"]
-        + ["version"],
-        capture_output=True,
-        text=True,
-    )
+def test_version_matches_package(pocket_rs_bin):
+    """CLI の版は runtime package の版と揃える (リリースは同じ tag)"""
     rs = subprocess.run(  # noqa: S603 shell=False + 制御された引数
         [str(pocket_rs_bin), "version"], capture_output=True, text=True
     )
-    assert py.returncode == 0, py.stderr
     assert rs.returncode == 0, rs.stderr
-    assert rs.stdout == py.stdout
+    assert rs.stdout.strip() == version("magic-pocket")

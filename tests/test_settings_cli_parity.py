@@ -1,8 +1,8 @@
-"""`pocket settings` (Python 版) と `pocket settings` の出力が一致すること。
+"""`pocket settings` の出力が runtime の `pocket.settings` と一致すること。
 
 代表的な fixture を project dir (pocket.toml + pyproject.toml、必要なら .env) に
-置き、両方の CLI を実行して stdout をバイト単位で比べる。pocket のバイナリは
-tests/conftest.py の fixture が cargo build する。
+置き、Rust 版 CLI の stdout と、runtime の Settings をマスクした JSON をバイト単位で
+比べる。pocket のバイナリは tests/conftest.py の fixture が cargo build する。
 """
 
 from __future__ import annotations
@@ -19,6 +19,14 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 # credential の環境変数 (親プロセスのものを持ち込まない)
 _CREDENTIAL_ENV = ("NEON_API_KEY",)
+
+_PY_SETTINGS = """
+import json, sys
+from pocket.settings import Settings
+from pocket.utils import mask_secret_values
+settings = Settings.from_toml(stage=sys.argv[1])
+print(json.dumps(mask_secret_values(settings.model_dump(mode="json")), indent=2))
+"""
 
 CASES = [
     ("tests/data/toml/default.toml", "dev", None),
@@ -61,18 +69,11 @@ def _env() -> dict[str, str]:
 
 
 @pytest.mark.parametrize(("toml", "stage", "dotenv"), CASES)
-def test_settings_output_matches_python(tmp_path, pocket_rs_bin, toml, stage, dotenv):
+def test_settings_output_matches_runtime(tmp_path, pocket_rs_bin, toml, stage, dotenv):
     root = _project(tmp_path, toml, dotenv)
     env = _env()
     py = subprocess.run(  # noqa: S603 sys.executable + 固定スクリプト
-        [
-            sys.executable,
-            "-c",
-            "from pocket_cli.cli.main_cli import main; main()",
-            "settings",
-            "--stage",
-            stage,
-        ],
+        [sys.executable, "-c", _PY_SETTINGS, stage],
         cwd=root,
         env=env,
         capture_output=True,

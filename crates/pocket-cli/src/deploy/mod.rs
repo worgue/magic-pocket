@@ -1,4 +1,4 @@
-//! deploy の書き込み側の部品 (Python 版 `pocket_cli/resources/` の API 直接操作)。
+//! deploy の書き込み側の部品 (Python 版 `resources/` の API 直接操作)。
 //!
 //! `pocket deploy` に結合するまでは、どのコマンドからも呼ばれない部品がある
 //! (テストと、e2e 用の非表示サブコマンドだけが使う)。

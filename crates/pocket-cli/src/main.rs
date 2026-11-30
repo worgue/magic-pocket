@@ -1,10 +1,7 @@
-//! `pocket`: magic-pocket の Rust 版 CLI。
+//! `pocket`: magic-pocket の CLI。
 //!
-//! object_hash route の publish / adopt / purge / status / hash generate と、
-//! 設定・Context の表示 (`settings` / `context`)、版の表示 (`version`)、image の build
-//! (`build`) を行う。
-//! サブコマンド・引数・出力は旧 Python 版 `pocket static ...` (削除済み) を引き継いでいる。
-//! 静的系の実装はこちらだけで、Python 版の `pocket static` は移行先の案内だけを出す。
+//! サブコマンド・引数・出力は Python 版 CLI (PyPI の magic-pocket-cli、0.49 系で廃止) を
+//! 引き継いでいる。この crate のコメントの「Python 版」はそれを指す。
 
 mod aws_util;
 mod backup_cleanup;
@@ -34,7 +31,7 @@ use magic_pocket_rs::config::{find_toml_path, load_static_config_from_path};
 use crate::publisher::{status_report, PublishOptions, StaticPublisher};
 
 #[derive(Parser)]
-#[command(name = "pocket", version, about = "magic-pocket の Rust 版 CLI")]
+#[command(name = "pocket", version, about = "magic-pocket の CLI")]
 struct Cli {
     #[command(subcommand)]
     command: Top,
@@ -347,7 +344,7 @@ async fn get_publishers(target: &Target, jobs: usize) -> Result<Vec<Arc<StaticPu
     Ok(publishers)
 }
 
-/// `pocket settings`: Python の `pocket settings` と同じ JSON (マスク済み、indent 2)
+/// `pocket settings`: runtime の `pocket.settings` と同じ JSON (マスク済み、indent 2)
 fn print_settings(stage: &str) -> Result<()> {
     let toml_path = find_toml_path()?;
     let (settings, advisories) = magic_pocket_settings::Settings::load(&toml_path, stage)?;

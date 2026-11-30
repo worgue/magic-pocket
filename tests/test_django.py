@@ -1,17 +1,3 @@
-from pathlib import Path
-
-import pytest
-from click.testing import CliRunner
-from pocket_cli.django_cli import (
-    _get_management_command_handler,
-    _staticfiles_link,
-    _staticfiles_publish_mode,
-    collectstatic_locally,
-    deploystatic,
-    upload_collected_staticfiles,
-)
-
-from pocket import settings
 from pocket.context import Context, SesContext
 from pocket.django import utils as django_utils
 from pocket.django.context import DjangoStorageContext
@@ -22,22 +8,6 @@ from pocket.django.utils import (
     get_email_backend,
     get_storages,
 )
-
-
-def test_manage_cli(base_settings, aws_settings):
-    s = base_settings
-    with pytest.raises(Exception, match="container is not configured .*"):
-        _get_management_command_handler(Context.from_settings(s))
-    s.container["main"] = aws_settings
-    handler = _get_management_command_handler(Context.from_settings(s))
-    assert handler
-    m = s.container["main"].handlers.pop("management")
-    with pytest.raises(Exception, match="Add management command handler for this .*"):
-        _get_management_command_handler(Context.from_settings(s))
-    s.container["main"].handlers["m1"] = m
-    s.container["main"].handlers["m2"] = m
-    with pytest.raises(Exception, match="Only one management command handler is .*"):
-        settings.Settings.model_validate(s.model_dump())
 
 
 def test_storages(use_toml):
@@ -177,98 +147,6 @@ def test_ses_email_backend_not_configured(use_toml):
     assert result == {}
 
 
-def test_staticfiles_publish_default_is_deploy(use_toml):
-    use_toml("tests/data/toml/default.toml")
-    context = Context.from_toml(stage="dev")
-    assert context.container["main"] and context.container["main"].django
-    assert context.container["main"].django.storages["staticfiles"].publish == "deploy"
-    assert _staticfiles_publish_mode(context) == "deploy"
-
-
-def test_staticfiles_publish_command(use_toml):
-    use_toml("tests/data/toml/staticfiles_publish_command.toml")
-    context = Context.from_toml(stage="dev")
-    assert context.container["main"] and context.container["main"].django
-    assert context.container["main"].django.storages["staticfiles"].publish == "command"
-    assert _staticfiles_publish_mode(context) == "command"
-
-
-def test_upload_collected_staticfiles_delete_opt_in(use_toml, monkeypatch):
-    use_toml("tests/data/toml/default.toml")
-    cmds = []
-    monkeypatch.setattr("pocket_cli.django_cli.run", lambda cmd, **kw: cmds.append(cmd))
-    upload_collected_staticfiles("dev")
-    assert "--delete" not in cmds[0]
-    upload_collected_staticfiles("dev", delete=True)
-    # cmd はリスト引数 (shell=False)。パスにスペースが含まれても分解されない
-    assert cmds[1][-1] == "--delete"
-
-
-def test_collectstatic_locally_link_opt_in(use_toml, monkeypatch):
-    use_toml("tests/data/toml/default.toml")
-    cmds = []
-    monkeypatch.setattr("pocket_cli.django_cli.run", lambda cmd, **kw: cmds.append(cmd))
-    collectstatic_locally("dev")
-    assert "--link" not in cmds[0]
-    collectstatic_locally("dev", link=True)
-    assert "--link" in cmds[1]
-
-
-def test_staticfiles_link_declared(use_toml):
-    """staticfiles 宣言の link は context に伝播し、未宣言の既定は False"""
-    use_toml("tests/data/toml/staticfiles_link.toml")
-    context = Context.from_toml(stage="dev")
-    assert context.container["main"] and context.container["main"].django
-    assert context.container["main"].django.storages["staticfiles"].link is True
-    assert _staticfiles_link(context) is True
-
-    use_toml("tests/data/toml/default.toml")
-    context = Context.from_toml(stage="dev")
-    assert _staticfiles_link(context) is False
-
-
-def test_collectstatic_locally_link_clears_build_dir(use_toml, monkeypatch):
-    """link 時のみビルド先を事前クリアする。
-
-    非 link で作られた実体との混在 (collectstatic の全量再コピー) と、
-    ソース削除で残る壊れ symlink (aws s3 sync が exit 2 で失敗) を避ける。
-    非 link 時は従来どおりクリアしない (実体の全量再コピーを避ける)。
-    """
-    use_toml("tests/data/toml/default.toml")
-    removed = []
-    monkeypatch.setattr("pocket_cli.django_cli.run", lambda cmd, **kw: None)
-    monkeypatch.setattr(
-        "pocket_cli.django_cli.shutil.rmtree",
-        lambda path, ignore_errors=False: removed.append(str(path)),
-    )
-    collectstatic_locally("dev")
-    assert removed == []
-    collectstatic_locally("dev", link=True)
-    assert len(removed) == 1
-    assert removed[0].endswith(str(Path("pocket_cache") / "static_build" / "dev"))
-
-
-def test_deploystatic_link_falls_back_to_declaration(use_toml, monkeypatch):
-    """deploystatic はフラグ省略時に pocket.toml の link 宣言へフォールバックし、
-    --no-link で宣言を上書きできる"""
-    use_toml("tests/data/toml/staticfiles_link.toml")
-    calls = []
-    monkeypatch.setattr(
-        "pocket_cli.django_cli.collectstatic_locally",
-        lambda stage, link=False: calls.append(link),
-    )
-    monkeypatch.setattr(
-        "pocket_cli.django_cli.upload_collected_staticfiles",
-        lambda stage, delete=False: None,
-    )
-    runner = CliRunner()
-    result = runner.invoke(deploystatic, ["--stage", "dev"])
-    assert result.exit_code == 0, result.output
-    result = runner.invoke(deploystatic, ["--stage", "dev", "--no-link"])
-    assert result.exit_code == 0, result.output
-    assert calls == [True, False]
-
-
 def test_ses_not_configured_use_ses_false(use_toml):
     use_toml("tests/data/toml/default.toml")
     context = Context.from_toml(stage="dev")
@@ -392,19 +270,28 @@ def test_get_databases_silent_without_query_params(monkeypatch, capsys):
     assert capsys.readouterr().err == ""
 
 
-def test_collectstatic_locally_passes_deploy_hash(use_toml, monkeypatch, tmp_path):
-    """collectstatic に Lambda と同じ DEPLOY_HASH (git HEAD 由来) を渡す
-    (STATIC_URL の形の検査 = KN1688 を Lambda 更新前の collectstatic で効かせる)"""
-    monkeypatch.delenv("DEPLOY_HASH", raising=False)
-    monkeypatch.setattr("pocket.context._get_deploy_hash", lambda: "abc1234")
-    use_toml("tests/data/toml/django_deploy_hash.toml")
-    envs = []
-    monkeypatch.setattr(
-        "pocket_cli.django_cli.get_deploystatic_local_storage",
-        lambda stage: {"BACKEND": "x", "OPTIONS": {"location": str(tmp_path)}},
-    )
-    monkeypatch.setattr(
-        "pocket_cli.django_cli.run", lambda cmd, **kw: envs.append(kw["env"])
-    )
-    collectstatic_locally("dev")
-    assert envs[0]["DEPLOY_HASH"] == "abc1234"
+def test_staticfiles_publish_default_is_deploy(use_toml):
+    use_toml("tests/data/toml/default.toml")
+    context = Context.from_toml(stage="dev")
+    assert context.container["main"] and context.container["main"].django
+    assert context.container["main"].django.storages["staticfiles"].publish == "deploy"
+
+
+def test_staticfiles_publish_command(use_toml):
+    use_toml("tests/data/toml/staticfiles_publish_command.toml")
+    context = Context.from_toml(stage="dev")
+    assert context.container["main"] and context.container["main"].django
+    assert context.container["main"].django.storages["staticfiles"].publish == "command"
+
+
+def test_staticfiles_link_declared(use_toml):
+    """staticfiles 宣言の link は context に伝播し、未宣言の既定は False"""
+    use_toml("tests/data/toml/staticfiles_link.toml")
+    context = Context.from_toml(stage="dev")
+    assert context.container["main"] and context.container["main"].django
+    assert context.container["main"].django.storages["staticfiles"].link is True
+
+    use_toml("tests/data/toml/default.toml")
+    context = Context.from_toml(stage="dev")
+    assert context.container["main"] and context.container["main"].django
+    assert context.container["main"].django.storages["staticfiles"].link is False

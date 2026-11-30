@@ -179,49 +179,6 @@ def test_django_management_requires_management_handler():
 
 
 @mock_aws
-def test_scheduler_cfn_template_renders(use_toml, monkeypatch):
-    """awscontainer.yaml に Scheduler リソース + Role が出力されること"""
-    # forge VM は POCKET_PERMISSIONS_BOUNDARY_ARN を注入するため、fixture の
-    # boundary を検証できるよう env override を外す
-    monkeypatch.delenv("POCKET_PERMISSIONS_BOUNDARY_ARN", raising=False)
-    use_toml("tests/data/toml/scheduler.toml")
-    context = Context.from_toml(stage="prod")
-    from pocket_cli.resources.aws.cloudformation import ContainerStack
-
-    assert context.container["main"]
-    stack = ContainerStack(
-        context.container["main"],
-        scheduler_context=context.scheduler["main"],
-    )
-    yaml = stack.yaml
-    # 共有 IAM Role
-    assert "SchedulerExecutionRole:" in yaml
-    assert "scheduler.amazonaws.com" in yaml
-    # 各 schedule resource (logical ID は CamelCase で quote される)
-    assert '"RotateLogsSchedule"' in yaml
-    assert '"DailyDigestSchedule"' in yaml
-    assert '"MonthEndSchedule"' in yaml
-    # ScheduleExpression と Input が含まれる
-    assert "rate(10 minutes)" in yaml
-    assert "cron(0 18 * * ? *)" in yaml
-    assert "cron(0 0 L * ? *)" in yaml
-    # Input は JSON 文字列として埋め込まれる (YAML 上は backslash escape される)
-    assert "send_daily_digest --verbose" in yaml
-    assert "send_monthly_invoice" in yaml
-    assert "rotate_logs" in yaml
-    assert "manage" in yaml
-    assert "task" in yaml
-    # sqs_scheduler entry は Lambda ではなく queue が Target になる
-    assert '"CleanupSchedule"' in yaml
-    assert "SqsworkerSqsQueue.Arn" in yaml
-    assert "sqs:SendMessage" in yaml
-    assert "clearsessions" in yaml
-    # boundary 強制 account 対応: LambdaRole と SchedulerExecutionRole の両方に
-    # PermissionsBoundary が付くこと
-    assert yaml.count("arn:aws:iam::123456789012:policy/test-boundary") == 2
-
-
-@mock_aws
 def test_sqs_scheduler_requires_handler_with_sqs():
     """sqs_scheduler は対象 handler に sqs 設定を要求する"""
     with pytest.raises(ValueError, match="to have sqs configured"):
@@ -256,62 +213,6 @@ def test_sqs_scheduler_requires_handler_with_sqs():
                 },
             }
         )
-
-
-@mock_aws
-def test_sqs_only_scheduler_omits_lambda_invoke_policy(use_toml, tmp_path):
-    """schedule が sqs_scheduler だけの場合、lambda:InvokeFunction 文が出力されない"""
-    import shutil
-
-    src = "tests/data/toml/scheduler.toml"
-    dst = tmp_path / "pocket.toml"
-    shutil.copy(src, dst)
-    # 最初の schedule section 以降 (prod override 含む) を落とし、sqs entry だけ残す
-    text = dst.read_text().split("[scheduler.schedules")[0]
-    text += (
-        "\n[scheduler.schedules.cleanup]\n"
-        'scheduler = "pocket.sqs_scheduler"\n'
-        'rate = "15 minutes"\n'
-        'handler = "main.sqsworker"\n'
-        'message = { command = "clearsessions", args = [], kwargs = {} }\n'
-    )
-    dst.write_text(text)
-    use_toml(str(dst))
-    context = Context.from_toml(stage="dev")
-    assert context.scheduler
-    assert context.scheduler["main"].invoked_function_arns == []
-    [queue_arn] = context.scheduler["main"].sqs_queue_arns
-    assert queue_arn.endswith(":${AWS::AccountId}:dev-testprj-pocket-main-sqsworker")
-    from pocket_cli.resources.aws.cloudformation import ContainerStack
-
-    assert context.container["main"]
-    stack = ContainerStack(
-        context.container["main"],
-        scheduler_context=context.scheduler["main"],
-    )
-    yaml = stack.yaml
-    assert "lambda:InvokeFunction" not in yaml
-    assert "sqs:SendMessage" in yaml
-
-
-@mock_aws
-def test_scheduler_cfn_template_absent_when_no_scheduler(use_toml):
-    """scheduler 未設定なら SchedulerExecutionRole は出力されない"""
-    import boto3
-
-    boto3.client("route53").create_hosted_zone(
-        Name="project.com.", CallerReference="test"
-    )
-    use_toml("tests/data/toml/default.toml")
-    context = Context.from_toml(stage="dev")
-    from pocket_cli.resources.aws.cloudformation import ContainerStack
-
-    assert context.container["main"]
-    assert context.scheduler == {}
-    stack = ContainerStack(context.container["main"], scheduler_context=None)
-    yaml = stack.yaml
-    assert "SchedulerExecutionRole" not in yaml
-    assert "AWS::Scheduler::Schedule" not in yaml
 
 
 def test_management_handler_manage_branch_source():

@@ -1,44 +1,18 @@
-"""`pocket <db> store-url` と関連ヘルパーのテスト。
-
-検証対象:
-- StoredUserSecretStore.put: stored user secret 正準名への put (ssm / sm 新規・既存)
-- StoredUserSecretStore.exists: 存在判定
-- run_store_url: 対象特定 (単一 / --key / 0 件 / 複数) と既存時 no-op / --force 上書き
-- computed (managed db url type) の deprecation warning
-"""
+"""StoredUserSecretStore.put: 正準名への put (ssm / sm 新規・既存)。"""
 
 from __future__ import annotations
 
-from typing import Any
-
-import click
 import pytest
 from botocore.exceptions import ClientError
-from pocket_cli.cli import store_url_helper
 from pydantic import ValidationError
 
 from pocket import settings
 from pocket.context import SecretsContext
 
 
-def _ctx_stub(secrets_context) -> Any:
-    class _Ctx:
-        secrets = secrets_context
-        container: dict = {}
-
-    return _Ctx()
-
-
 def _make_sc(base_settings, store, types: dict):
     user = {k: settings.UserSecretSpec(type=t) for k, t in types.items()}
     secrets = settings.Secrets(store=store, user=user)
-    return SecretsContext.from_settings(secrets, base_settings)
-
-
-def _make_named_sc(base_settings, key: str):
-    """type を持たない (name で参照する) user secret だけの SecretsContext。"""
-    user = {key: settings.UserSecretSpec(name="/svc/" + key.lower())}
-    secrets = settings.Secrets(store="ssm", user=user)
     return SecretsContext.from_settings(secrets, base_settings)
 
 
@@ -115,91 +89,6 @@ def test_store_user_secret_sm_existing_uses_put_secret_value(
 # --- run_store_url 対象特定 ---------------------------------------------------
 
 
-def _patch_from_toml(monkeypatch, ctx):
-    monkeypatch.setattr(store_url_helper.Context, "from_toml", lambda stage: ctx)
-
-
-def test_run_store_url_single_candidate_puts(base_settings, monkeypatch):
-    sc = _make_sc(base_settings, "ssm", {"DATABASE_URL": "neon_database_url"})
-    fake = _FakeAws(exists=False)
-    monkeypatch.setattr("boto3.client", lambda *a, **k: fake)
-    _patch_from_toml(monkeypatch, _ctx_stub(sc))
-
-    called = {}
-
-    def ensure(context):
-        called["yes"] = True
-        return "postgres://u:p@h:5432/db"
-
-    store_url_helper.run_store_url(
-        stage="dev",
-        secret_type="neon_database_url",
-        db_label="Neon",
-        key=None,
-        force=False,
-        ensure_and_compute_url=ensure,
-    )
-    assert called.get("yes")
-    assert fake.puts == [
-        ("/test-testprj-pocket-user/neon_database_url", "postgres://u:p@h:5432/db")
-    ]
-
-
-def test_run_store_url_existing_noop_without_force(base_settings, monkeypatch):
-    sc = _make_sc(base_settings, "ssm", {"DATABASE_URL": "neon_database_url"})
-    fake = _FakeAws(exists=True)
-    monkeypatch.setattr("boto3.client", lambda *a, **k: fake)
-    _patch_from_toml(monkeypatch, _ctx_stub(sc))
-
-    called = {}
-
-    def ensure(context):
-        called["yes"] = True
-        return "url"
-
-    store_url_helper.run_store_url(
-        stage="dev",
-        secret_type="neon_database_url",
-        db_label="Neon",
-        key=None,
-        force=False,
-        ensure_and_compute_url=ensure,
-    )
-    assert "yes" not in called  # ensure (リソース ensure / API) は走らない
-    assert fake.puts == []
-
-
-def test_run_store_url_force_overwrites_existing(base_settings, monkeypatch):
-    sc = _make_sc(base_settings, "ssm", {"DATABASE_URL": "neon_database_url"})
-    fake = _FakeAws(exists=True)
-    monkeypatch.setattr("boto3.client", lambda *a, **k: fake)
-    _patch_from_toml(monkeypatch, _ctx_stub(sc))
-
-    store_url_helper.run_store_url(
-        stage="dev",
-        secret_type="neon_database_url",
-        db_label="Neon",
-        key=None,
-        force=True,
-        ensure_and_compute_url=lambda context: "url2",
-    )
-    assert fake.puts == [("/test-testprj-pocket-user/neon_database_url", "url2")]
-
-
-def test_run_store_url_no_candidate_raises(base_settings, monkeypatch):
-    sc = _make_named_sc(base_settings, "OTHER")
-    _patch_from_toml(monkeypatch, _ctx_stub(sc))
-    with pytest.raises(click.ClickException, match="宣言されていません"):
-        store_url_helper.run_store_url(
-            stage="dev",
-            secret_type="neon_database_url",
-            db_label="Neon",
-            key=None,
-            force=False,
-            ensure_and_compute_url=lambda context: "url",
-        )
-
-
 def test_run_store_url_duplicate_type_config_is_rejected(base_settings):
     """同一 type の複数宣言は保存パス衝突のため config 構築時に弾かれる。
 
@@ -212,36 +101,4 @@ def test_run_store_url_duplicate_type_config_is_rejected(base_settings):
                 "DB1": settings.UserSecretSpec(type="neon_database_url"),
                 "DB2": settings.UserSecretSpec(type="neon_database_url"),
             },
-        )
-
-
-def test_run_store_url_key_selects_declared_target(base_settings, monkeypatch):
-    """--key で宣言済みキーを明示指定できる (type 一致・単一宣言)。"""
-    sc = _make_sc(base_settings, "ssm", {"DATABASE_URL": "neon_database_url"})
-    fake = _FakeAws(exists=False)
-    monkeypatch.setattr("boto3.client", lambda *a, **k: fake)
-    _patch_from_toml(monkeypatch, _ctx_stub(sc))
-    store_url_helper.run_store_url(
-        stage="dev",
-        secret_type="neon_database_url",
-        db_label="Neon",
-        key="DATABASE_URL",
-        force=False,
-        ensure_and_compute_url=lambda context: "url",
-    )
-    # 保存先は type 基準 (キー名に依存しない)
-    assert fake.puts == [("/test-testprj-pocket-user/neon_database_url", "url")]
-
-
-def test_run_store_url_key_type_mismatch_raises(base_settings, monkeypatch):
-    sc = _make_named_sc(base_settings, "DB1")
-    _patch_from_toml(monkeypatch, _ctx_stub(sc))
-    with pytest.raises(click.ClickException, match="type="):
-        store_url_helper.run_store_url(
-            stage="dev",
-            secret_type="neon_database_url",
-            db_label="Neon",
-            key="DB1",
-            force=False,
-            ensure_and_compute_url=lambda context: "url",
         )

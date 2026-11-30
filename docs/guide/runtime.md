@@ -4,7 +4,7 @@ Lambda上のアプリケーションは、`pocket.toml` とAWSリソースから
 `pocket.toml` は作業ディレクトリから上方向に探すので、Dockerfile で image に COPY しておきます。
 
 !!! warning "CLI と runtime のバージョンは揃える（新機能を使ったら lock も上げる）"
-    デプロイを叩く `pocket` CLI（`magic-pocket-cli`）と、Lambda コンテナ内で動く runtime（`magic-pocket`）は**別パッケージで、同一バージョン系列で lockstep リリース**されます。CLI は host 側（`uvx` 等）で最新を使いがちですが、runtime は**プロジェクトの `uv.lock` に固定**され、独立して古いままになり得ます。
+    デプロイを叩く `pocket` CLI（単一のバイナリ）と、Lambda コンテナ内で動く runtime（`magic-pocket`）は**別に配布され、同一バージョン系列で lockstep リリース**されます。CLI は host 側で最新を使いがちですが、runtime は**プロジェクトの `uv.lock` に固定**され、独立して古いままになり得ます。
 
     `pocket.toml` に新しい機能の設定を書くと、**古い runtime はそれを解釈できず Lambda の INIT フェーズで失敗**します。この場合 CloudWatch には原因の分かりにくい `Runtime.Unknown` しか出ません。
 

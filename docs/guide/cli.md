@@ -1,9 +1,44 @@
 # コマンドライン (CLI)
 
-magic-pocketは `pocket` コマンドを提供します。
+magic-pocketは `pocket` コマンドを提供します。Python の要らない単一のバイナリです（[導入](#install)）。
 全てのデプロイ関連コマンドは `--stage` オプションで対象ステージを指定します。
 
 以下の例では dev 環境を操作する場合を示します。
+
+---
+
+## 導入 {#install}
+
+`pocket` は単一のバイナリで、Python は要りません。版は Python パッケージと同じ tag（`X.Y.Z`）で、その版の GitHub Release に 4 target（`aarch64-apple-darwin` / `x86_64-unknown-linux-gnu` / `x86_64-unknown-linux-musl` / `aarch64-unknown-linux-musl`）のバイナリが添付されます。repo ルートの `install.sh` が環境に合う target を選び、sha256 を検証してから入れます。
+
+```bash
+# X.Y.Z は project の pin（magic-pocket の版）と同じ版。省略はできません（latest は入れません）
+curl -fsSL https://github.com/worgue/magic-pocket/raw/main/install.sh | sh -s -- X.Y.Z
+pocket --version   # pocket X.Y.Z
+```
+
+- 置き場所は `~/.local/bin/pocket`（`POCKET_INSTALL_DIR` で変更）。既存があれば版を表示してから上書きします
+- target は `uname` から決めます。Linux の x86_64 は glibc があれば `gnu`、無ければ（Alpine 等）静的リンクの `musl`、aarch64 は常に `musl` です。Intel Mac 向けは配っていません
+- 依存は `curl` / `tar` / `sha256sum`（または `shasum`）だけです。取得・検証に失敗すると非 0 で止まります
+- **CLI の版を project の pin（`magic-pocket` / `magic-pocket-rs` の版）と揃えてください**。map / release の format version が違うとエラーで止まります（黙って食い違うことはありません）
+
+## Python 版 CLI からの移行 {#migrate-from-python-cli}
+
+<span id="pocket-rs"></span>
+0.49 系までの CLI は Python 版（PyPI の `magic-pocket-cli`）でした。0.50 以降の CLI は、上の手順で入れる単一のバイナリだけです。コマンド名（`pocket …`）・オプション・stack 名・リソース名・state は同じなので、デプロイ済みのステージにそのまま使えます（設定が変わっていなければ stack の更新は起きません）。PyPI の `magic-pocket-cli` の 0.50 以降は、移行の案内を出して終了コード 2 で止まるだけです。
+
+1. **0.49.0 より前の版から上げる場合**は、先に `magic-pocket-cli` を 0.49.0 にして、全ステージで `pocket migrate --stage=<stage>` を実行します（stack のタグ付けと、0.11 以前の secret の path の移設）。新しい CLI に `pocket migrate` はありません
+2. Python 版を外します: `uv remove magic-pocket-cli`（project の依存に入れている場合。tool として入れているなら `uv tool uninstall magic-pocket-cli`、pip なら `pip uninstall magic-pocket-cli`）。runtime の `magic-pocket` は残します
+3. [導入](#install)の手順で新しい CLI を入れます。`uv run pocket …` と書いている script・justfile・CI は `pocket …` に直します
+4. 0.47〜0.49 の `pocket-rs` を使っていた場合は、コマンド名を `pocket` に読み替えます（別名はありません）。置き場所を変える環境変数は `POCKET_RS_INSTALL_DIR` から `POCKET_INSTALL_DIR` に変わりました。古い `~/.local/bin/pocket-rs` は消して構いません
+
+Python 版から変わる点:
+
+- `--stage` を省略し `POCKET_DEPLOY_STAGE` も無いときは、入力を求めずにエラーで止まります（`resource vpc` を除く。`--stage` を省略すると共通の `[vpc]` を使います）
+- `resource … yaml-diff` は無くなりました。差があるかは `status`、描画後の template は `yaml` で確かめます
+- `status` は AWS に何も書き込みません（Python 版は削除予定の managed secret を restore していました）。Lambda 関数と DSQL cluster の照会で権限不足や throttling が起きたときは、`NOEXIST` ではなくエラーで止まります
+- Django の static の upload は AWS CLI を使わず、内容（S3 の ETag とローカルの MD5）で差分を決めます。AWS CLI と Django のインストールは CLI の実行には要りません
+- `permissions roles` は Context を組むときに `domain` の hosted zone を引きます。該当する hosted zone が無い（または `route53:ListHostedZones` の権限が無い）と、`hosted_zone_id_override` を指定していない限りエラーで止まります
 
 ---
 
@@ -29,7 +64,7 @@ export POCKET_DEPLOY_STAGE=dev
 pocket deploy --stage=prod
 ```
 
-`POCKET_DEPLOY_STAGE` も `--stage` も未指定の場合は、プロンプトで入力を求められます。
+`POCKET_DEPLOY_STAGE` も `--stage` も未指定の場合は、エラーで止まります。
 
 !!! note "ランタイム用の `POCKET_STAGE` と別物です"
     Lambda 上のランタイム環境の判定には `POCKET_STAGE` という別の環境変数が使われます（[実行環境](runtime.md) を参照）。
@@ -42,7 +77,7 @@ pocket deploy --stage=prod
 
 ### pocket version
 
-バージョンを表示します。
+版の番号だけを 1 行で出力します（`pocket --version` は `pocket X.Y.Z` の形）。
 
 ```bash
 pocket version
@@ -73,7 +108,8 @@ pocket deploy --stage=dev
 | `--skip-frontend` | フロントエンドのビルド・アップロードをスキップ |
 | `--yes`, `-y` | 確認プロンプトをスキップ（非対話実行用） |
 
-Rust 版は [`pocket deploy`](#pocket-rs-deploy) です（同じ処理。今後の新機能は Rust 版だけに入ります）。
+- リソースの状態が `FAILED`（作成の失敗で rollback した stack など）か `PROGRESS`（前回の操作が進行中）のときは、そのリソースで止まります
+- Django の static のアップロードと migration も行うときは [`pocket django deploy`](#pocket-django-deploy) を使います
 
 ### pocket build
 
@@ -95,8 +131,11 @@ pocket build --stage=dev
 | `--stage` | 対象ステージ |
 | `--allow-dirty` | 作業ツリーが dirty でもビルドする（ローカル検証用） |
 
+- ビルドコンテキストは pocket.toml のディレクトリで、`dockerfile_path` はそこからの相対パスです
+- `docker` / `depot` backend では build 前に、other-read の無いファイルを警告します（`pocket.toml` は
+  エラー）。`codebuild` は source zip の作成時に mode を 0644 / 0755 にそろえます
+
 Django の導入は不要です。Rust / axum でも同じコマンドを使います。
-Rust 版 [`pocket build`](#pocket-rs-build) も同じ動作です。
 ビルド後は `pocket promote --stage=<stage> --commit-hash=<sha>` で反映します。
 Django の static / migration 処理も必要な場合は `pocket django promote` を使います。
 
@@ -123,7 +162,7 @@ pocket promote --stage=stg --commit-hash=<full-sha>
 | `--skip-frontend` | フロントエンドのビルド・アップロードをスキップ |
 | `--yes`, `-y` | 確認プロンプトをスキップ（非対話実行用） |
 
-Rust 版は [`pocket promote`](#pocket-rs-promote) です。
+container の無いステージではエラーになります。
 
 ### pocket status
 
@@ -138,7 +177,9 @@ pocket status --stage=dev
 | `--stage` | 対象ステージ |
 | `--show-info` | 各リソースの説明と Context の JSON（secret は `****` に伏せる）も出す |
 
-Rust 版は [`pocket status`](#pocket-rs-status) です（同じ表示。今後の新機能は Rust 版だけに入ります）。
+状態は `NOEXIST`（未作成）/ `REQUIRE_UPDATE`（設定と差がある）/ `PROGRESS`（作成・更新中）/ `COMPLETED` / `FAILED` のどれかです。状態の行と警告は stderr、`--show-info` の JSON と inbound の詳細は stdout に出ます。
+
+AWS には読み取りだけで接続し、何も書き込みません。削除予定の managed secret は restore せず、まだ無いものとして扱います。Lambda 関数と DSQL cluster の照会で権限不足や throttling が起きたら、エラーで止まります。
 
 ### pocket destroy
 
@@ -181,9 +222,9 @@ pocket destroy --stage=dev
 !!! note "バックアップデータの扱い"
     バックアップ**データ**（recovery point）は既定では削除されず、残る場合は件数が警告表示されます。[`[backup]` の `deletable = true`](configuration.md#backup) を宣言している場合のみ、destroy 実行中に `[y/N]` で削除するか確認されます（既定 No。`--yes` による一括承認ではデータ削除は行いません）。
 
-実行前に削除対象の一覧が表示され、確認プロンプトが出ます。
-
-Rust 版は [`pocket destroy`](#pocket-rs-destroy) です。
+- 実行前に削除対象の一覧を表示し、確認を求めます。標準入力が閉じている（非対話）ときに `-y` が無ければ、何も消さずに終了します
+- 途中で止まったときは、同じコマンドを再実行すると続きから進みます（削除中の stack は完了を待つだけで、削除の指示を出し直しません）
+- 受信口（`[inbound.*]`）は、受信を止めてデプロイしてから 36 時間が過ぎ、queue に滞留が無いときだけ削除します。条件を満たさないと、そこで止まります（[メール受信](../inbound.md)）
 
 ### リソースの撤去手順
 
@@ -229,7 +270,7 @@ pocket backup cleanup --stage=dev
 
 ### pocket cleanup-deprecated
 
-旧バージョンの pocket が残した、**AWS account 単位の共有リソース**を削除します。stage 単位の移行（`pocket migrate` や deploy）と違い、account 内の全 stage・全 project が共有していたものが対象なので、deploy から自動では実行されません。
+旧バージョンの pocket が残した、**AWS account 単位の共有リソース**を削除します。stage 単位の移行（deploy が行うもの）と違い、account 内の全 stage・全 project が共有していたものが対象なので、deploy から自動では実行されません。
 
 ```bash
 pocket cleanup-deprecated --stage=dev --dry-run   # 対象の確認だけ
@@ -251,9 +292,6 @@ pocket cleanup-deprecated --stage=dev
 ### pocket static {#pocket-static}
 
 `versioning = "object_hash"` のルート（[設定ファイル - object_hash](configuration.md#object_hash)）の静的ファイルを、内容 hash 付きの immutable key で S3 に上げます。deploy はこのルートに触りません。
-
-!!! warning "静的系は Rust 版 CLI だけです"
-    `pocket static` 系は Rust 版 CLI に一本化しました。Python 版（`magic-pocket-cli`）の `pocket static` は廃止し、何を渡しても Rust 版の導入の案内を出して終了コード 2 で止まります。サブコマンド・オプション・出力と map / release / current の形式は旧 Python 版と同じで、Rust 版 CLI のコマンド名も `pocket` なので、同じコマンドのまま移れます（以前の版の Rust 版 CLI は `pocket-rs` という名前でした）。導入は下の [Rust 版 CLI の導入](#pocket-rs) を参照してください。
 
 ```bash
 # map（path → 内容 hash）を書くだけ（upload しない）
@@ -302,26 +340,11 @@ pocket static purge --stage=dev --dry-run
 !!! note "既存 key の内容照合"
     `hashed = false` の source（名前に hash が無い）は、S3 に既にある key の内容を**必ず** HEAD で照合します（同じ名前で内容を変えた publish を止めるため）。`hashed = true` の key は名前に内容 hash が入っているので既定では存在確認だけで skip します。`--verify-existing` を付けると全件を照合します（件数分の HEAD が走ります）。
 
-#### Rust 版 CLI の導入（`pocket`） {#pocket-rs}
-
-`pocket` は単一のバイナリで、Python は要りません。版は Python パッケージと同じ tag（`X.Y.Z`）で、その版の GitHub Release に 4 target（`aarch64-apple-darwin` / `x86_64-unknown-linux-gnu` / `x86_64-unknown-linux-musl` / `aarch64-unknown-linux-musl`）のバイナリが添付されます。repo ルートの `install.sh` が環境に合う target を選び、sha256 を検証してから入れます。
-
-```bash
-# X.Y.Z は project の pin（magic-pocket の版）と同じ版。省略はできません（latest は入れません）
-curl -fsSL https://github.com/worgue/magic-pocket/raw/main/install.sh | sh -s -- X.Y.Z
-pocket --version   # pocket X.Y.Z
-```
-
-- 置き場所は `~/.local/bin/pocket`（`POCKET_INSTALL_DIR` で変更）。既存があれば版を表示してから上書きします。同じ場所に旧名の `pocket-rs` があれば、不要になった旨を表示します（消しません）
-- target は `uname` から決めます。Linux の x86_64 は glibc があれば `gnu`、無ければ（Alpine 等）静的リンクの `musl`、aarch64 は常に `musl` です。Intel Mac 向けは配っていません
-- 依存は `curl` / `tar` / `sha256sum`（または `shasum`）だけです。取得・検証に失敗すると非 0 で止まります
-- **CLI の版を project の pin と揃えてください**。map / release の format version が違うとエラーで止まります（黙って食い違うことはありません）
-
 **host で実行する（prod）**
 
 prod への publish は、op が host で実行します（CI には prod の credential を置かない。数十 GB を runner に通さない）。
 
-- host には上の `install.sh` で `pocket` を入れます（project と独立。Python 版 CLI も `pocket` という名前なので、project の venv に Python 版を入れている場合は `uv run pocket` が Python 版、venv の外の `pocket` が Rust 版になります）
+- host には [`install.sh`](#install) で `pocket` を入れます（project と独立）
 - `pocket.toml` のあるディレクトリで、その stage の AWS profile を使って実行します
 - 上げるファイル（`sources` の `dir`）は worktree の中（git ignore でよい）に置きます。VM で生成したファイルも、host と VM の共有 mount にあれば host の `pocket` がそのまま読めます
 
@@ -337,29 +360,6 @@ dev の publish を VM や CI で行うときも同じ `install.sh` で入れま
     echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 - run: pocket static publish --stage=dev
 ```
-
-#### コマンドごとの実装の所在 {#implementation-map}
-
-CLI は Python 版から Rust 版へ段階的に移行しています。どのコマンドがどちらで実装されているかは次の表のとおりで、**Rust に移したコマンドの新機能は Rust 版だけに入ります**（静的系は Rust 版に一本化済み）。未移植のコマンドは Python 版だけです。
-
-| コマンド | 実装 | 補足 |
-|---|---|---|
-| `static` 系（`hash generate` / `publish` / `adopt` / `purge` / `status`） | **Rust 版 `pocket` のみ** | Python 版 `pocket static` は廃止（案内だけを出して終了コード 2） |
-| `build` | **Rust 版 `pocket build`** | Python 版 `pocket build`（と `pocket django build`）も残っている（deploy が同じ builder を使うため。一本化まで不具合修正は両方） |
-| `deploy` / `promote` / `destroy` | **Rust 版 `pocket deploy` / `promote` / `destroy`** | Python 版 `pocket deploy` / `promote` / `destroy` も残っている（同じ stack 名・リソース名・state を使うので、同じ stage をどちらから操作しても構わない。一本化まで不具合修正は両方） |
-| `status` | **Rust 版 `pocket status`** | Python 版 `pocket status` も残っている（同じ表示。一本化まで不具合修正は両方） |
-| `resource` | **Rust 版 `pocket resource`** | Python 版 `pocket resource` も残っている（同じ出力・同じ確認。一本化まで不具合修正は両方）。`yaml-diff` は移さない（`status` と `yaml` で代わりになる） |
-| `backup cleanup` / `cleanup-deprecated` | **Rust 版 `pocket backup cleanup` / `cleanup-deprecated`** | Python 版も残っている（同じ出力・同じ確認。一本化まで不具合修正は両方） |
-| `waf`（`ip list` / `add` / `remove` / `clear`、`ratelimit list`） | **Rust 版 `pocket waf`** | Python 版 `pocket waf` も残っている（同じ出力・同じ確認。一本化まで不具合修正は両方） |
-| `permissions`（`list` / `roles` / `role-names`） | **Rust 版 `pocket permissions`** | Python 版 `pocket permissions` も残っている（同じ出力。一本化まで不具合修正は両方） |
-| `migrate` | Python 版 `pocket` | |
-| `settings` | **Rust 版 `pocket settings`** | Python 版 `pocket settings` も残っている（同じ出力。一本化まで不具合修正のみ） |
-| `context` | **Rust 版 `pocket context`** | Python 版 `pocket context` も残っている（同じ出力。一本化まで不具合修正のみ） |
-| `version` | **Rust 版 `pocket version`** | Python 版 `pocket version` も残っている（同じ出力） |
-| `django init` / `manage` / `resetdb` | **Rust 版 `pocket django`** | Python 版 `pocket django` も残っている（同じ出力・同じ確認。一本化まで不具合修正は両方） |
-| `django deploy` / `promote` / `build` / `deploystatic` / `storage upload` | **Rust 版 `pocket django`** | Python 版 `pocket django` も残っている（同じ順・同じ確認。一本化まで不具合修正は両方）。Rust 版は S3 への upload に AWS CLI を使わない（[違い](#pocket-rs-django)） |
-
-移植が進んだらこの表を更新します。
 
 **移行手順（`deploy_hash` / `content_hash` から）**
 
@@ -380,7 +380,7 @@ CLI は Python 版から Rust 版へ段階的に移行しています。どの�
 !!! warning "purge は配信を止める操作です"
     `purge` は release が参照する object を全部消します。**消してから次の publish までの間、そのルートの URL は 404** になります。`purge` → `publish` で同じ内容は同じ key に戻るので URL は変わらず、CDN とブラウザのキャッシュはそのまま使えます。`--dry-run` で件数だけ確認でき、実行には確認プロンプト（`-y` で省略）があります。一部の object が消せなかったとき（S3 の DeleteObjects は一部失敗でも HTTP 200 を返す）は、消せなかった key を列挙して終了コード 1 で止まります。原因を直して再実行すると残りが対象になります。
 
-### pocket settings {#pocket-rs-settings}
+### pocket settings
 
 pocket.toml を読んで、stage をマージした設定を JSON で出力します。AWS には接続しません。secret の値（`api_key` / `private_key` / `public_key` / `token_secret` / `password`）は `****` に伏せます。
 
@@ -388,9 +388,9 @@ pocket.toml を読んで、stage をマージした設定を JSON で出力し�
 pocket settings --stage=dev
 ```
 
-`--stage` を省略すると `POCKET_DEPLOY_STAGE` を使います。設定の解釈と検証は Python 版 `pocket settings` と同じで、出力も同じです。設定に誤りがあるとエラーの場所と理由を出して終了コード 1 で止まります。
+`--stage` を省略すると `POCKET_DEPLOY_STAGE` を使います。設定に誤りがあるとエラーの場所と理由を出して終了コード 1 で止まります。
 
-### pocket context {#pocket-rs-context}
+### pocket context
 
 設定から deploy 用の値（リソース名・ARN・hosted zone ID・`DEPLOY_HASH` 等）を導出した Context を JSON で出力します。secret の値は `settings` と同じく `****` に伏せます。
 
@@ -398,166 +398,16 @@ pocket settings --stage=dev
 pocket context --stage=dev
 ```
 
-`--stage` を省略すると `POCKET_DEPLOY_STAGE` を使います。導出は Python 版 `pocket context` と同じで、出力も同じです。AWS には読み取りのために接続します。
+`--stage` を省略すると `POCKET_DEPLOY_STAGE` を使います。AWS には読み取りのために接続します。
 
 - Route53 の hosted zone 一覧: `domain` を持つ cloudfront / redirect_from / apigateway の hosted zone ID を引く（`hosted_zone_id_override` を書いた箇所は引かない）
-- Secrets Manager: `store = "sm"` の managed secret の ARN を引く。まだ作られていなければ warning を出して ARN を省いた Context を出す（削除予定の secret は Python 版と同じく restore してから読む）
+- Secrets Manager: `store = "sm"` の managed secret の ARN を引く。まだ作られていなければ warning を出して ARN を省いた Context を出す（削除予定の secret は restore してから読む）
 
-どちらも要らない設定なら AWS の認証情報は不要です。`DEPLOY_HASH` は環境変数 → git の short hash の順に決まります（Python 版と同じ）。
+どちらも要らない設定なら AWS の認証情報は不要です。`DEPLOY_HASH` は環境変数 → git の short hash の順に決まります。
 
-### pocket status {#pocket-rs-status}
+### pocket waf
 
-deploy が管理するリソースの状態を一覧で出します。表示の順・文言は Python 版 [`pocket status`](#pocket-status) と同じです。
-
-```bash
-pocket status --stage=dev
-pocket status --stage=dev --show-info
-```
-
-| オプション | 説明 |
-|-----------|------|
-| `--stage` | 対象ステージ（省略時は `POCKET_DEPLOY_STAGE`） |
-| `--show-info` | 各リソースの説明と Context の JSON（secret は `****` に伏せる）も出す |
-
-状態は `NOEXIST`（未作成）/ `REQUIRE_UPDATE`（設定と差がある）/ `PROGRESS`（作成・更新中）/ `COMPLETED` / `FAILED` のどれかです。状態の行と警告は stderr、`--show-info` の JSON と inbound の詳細は stdout に出ます。
-
-AWS には読み取りだけで接続し、何も書き込みません。Python 版との違いは次の 3 点です。
-
-- 削除予定の managed secret を restore しません（まだ無いものとして扱います）。Python 版 `pocket status` と `pocket context` は restore してから読みます
-- Lambda 関数と DSQL cluster の照会で権限不足や throttling が起きたら、エラーで止まります。Python 版は「存在しない」と同じ扱いにするため、権限が足りないだけでも `NOEXIST` と表示されます
-- 同じ stack を何度も照会しないので、`pocket:template_hash` タグが無い stack への案内（`pocket migrate` を実行してください）は 1 回だけ出ます
-
-### pocket build {#pocket-rs-build}
-
-現在の作業ツリーからコンテナイメージをビルドし、git commit hash（full）をタグにして ECR へ push します。デプロイは行いません。動作とオプションは Python 版 [`pocket build`](#pocket-build) と同じです。
-
-```bash
-pocket build --stage=dev
-```
-
-| オプション | 説明 |
-|-----------|------|
-| `--stage` | 対象ステージ（省略すると `POCKET_DEPLOY_STAGE`） |
-| `--allow-dirty` | 作業ツリーが dirty でもビルドする（ローカル検証用） |
-
-- タグは `COMMIT_HASH` 環境変数 → `git rev-parse HEAD` の順に決まります。作業ツリーに未コミットの変更があるとエラーで止まります
-- ビルドコンテキストは pocket.toml のディレクトリで、`dockerfile_path` はそこからの相対パスです
-- `[container.<name>] build` の backend（`codebuild` / `docker` / `depot`）は Python 版と同じものを使います。CodeBuild の project・IAM role・source の置き場（state bucket）も Python 版と同じ名前なので、同じ stage を Python 版と Rust 版のどちらから build しても構いません
-- `docker` / `depot` では build 前に、other-read の無いファイルを警告します（`pocket.toml` はエラー）。`codebuild` は source zip の作成時に mode を 0644 / 0755 にそろえます
-
-昇格は [`pocket promote`](#pocket-rs-promote) で行います。
-
-### pocket deploy {#pocket-rs-deploy}
-
-全リソースをデプロイします。処理の順・作るリソースの名前・表示の文言は Python 版 [`pocket deploy`](#pocket-deploy) と同じです。
-
-```bash
-pocket deploy --stage=dev
-```
-
-| オプション | 説明 |
-|-----------|------|
-| `--stage` | 対象ステージ（省略すると `POCKET_DEPLOY_STAGE`） |
-| `--openpath` | デプロイ後にブラウザで開くパス |
-| `--skip-frontend` | フロントエンドのビルド・アップロードをスキップ |
-| `--yes`, `-y` | 確認プロンプトを自動で承認する（非対話実行用） |
-
-- CloudFormation の stack 名・template・state bucket の記録は Python 版と同じです。Python 版でデプロイ済みのステージに実行しても、設定が変わっていなければ stack の更新は起きません。Python 版と Rust 版を同じステージで交互に使えます
-- リソースの状態が `FAILED`（作成の失敗で rollback した stack など）か `PROGRESS`（前回の操作が進行中）のときは、そのリソースで止まります
-- `--stage` を省略し `POCKET_DEPLOY_STAGE` も無いときは、エラーで止まります（Python 版は入力を求めます）
-- Django の static のアップロードと migration を伴うデプロイは、引き続き Python 版 `pocket django deploy` を使います
-
-### pocket promote {#pocket-rs-promote}
-
-ビルド済みのコンテナイメージへステージを向けてデプロイします（再ビルドなし）。動作は Python 版 [`pocket promote`](#pocket-promote) と同じです。
-
-```bash
-pocket build --stage=dev            # :<commit hash> で push
-pocket promote --stage=stg --commit-hash=<full-sha>
-```
-
-| オプション | 説明 |
-|-----------|------|
-| `--stage` | 対象ステージ（省略すると `POCKET_DEPLOY_STAGE`） |
-| `--commit-hash` | 昇格するイメージの git commit hash（**必須**） |
-| `--openpath` | デプロイ後にブラウザで開くパス |
-| `--skip-frontend` | フロントエンドのビルド・アップロードをスキップ |
-| `--yes`, `-y` | 確認プロンプトを自動で承認する（非対話実行用） |
-
-container の無いステージではエラーになります。指定した commit hash のイメージが ECR に無い場合もエラーになります（勝手にビルドしません）。
-
-### pocket destroy {#pocket-rs-destroy}
-
-ステージの全リソースを一括削除します。削除対象の一覧・削除の順・確認は Python 版 [`pocket destroy`](#pocket-destroy) と同じです。
-
-```bash
-pocket destroy --stage=dev
-```
-
-| オプション | 説明 |
-|-----------|------|
-| `--stage` | 対象ステージ（省略すると `POCKET_DEPLOY_STAGE`） |
-| `--without-secrets` | pocket 管理シークレットを削除せずに残す |
-| `--with-state-bucket` | ステートバケットも削除 |
-| `--yes`, `-y` | 確認プロンプトを自動で承認する |
-
-- 実行前に削除対象の一覧を表示し、確認を求めます。標準入力が閉じている（非対話）ときに `-y` が無ければ、何も消さずに終了します
-- バックアップのデータ（recovery point）は `-y` では削除しません。`[backup] deletable = true` を宣言していて、対話で明示的に yes と答えたときだけ削除します
-- 途中で止まったときは、同じコマンドを再実行すると続きから進みます（削除中の stack は完了を待つだけで、削除の指示を出し直しません）
-- 受信口（`[inbound.*]`）は、受信を止めてデプロイしてから 36 時間が過ぎ、queue に滞留が無いときだけ削除します。条件を満たさないと、そこで止まります（[メール受信](../inbound.md)）
-
-### pocket resource {#pocket-rs-resource}
-
-リソース単位で状態・テンプレート・接続情報を表示し、作成・更新・削除を行います。コマンド名・オプション・出力・確認プロンプトは Python 版の [リソースコマンド](#resource-commands)（`pocket resource …`）と同じです。作成・更新・削除は `pocket deploy` / `destroy` と同じ実装を使います。
-
-```bash
-pocket resource container status --stage=dev
-pocket resource container yaml --stage=dev --container=main
-pocket resource container url --stage=dev --openpath=admin/
-pocket resource container secrets list --stage=dev
-pocket resource container status-env --stage=dev --handler=wsgi
-pocket resource image uri --stage=dev
-pocket resource s3 status --stage=dev
-pocket resource dsql endpoint --stage=dev --format=json
-pocket resource rds status --stage=dev
-pocket resource cloudfront status --stage=dev --name=web
-pocket resource cloudfront-keys yaml --stage=dev
-pocket resource cloudfront-waf status --stage=dev
-pocket resource vpc yaml            # --stage を省略すると共通の [vpc]
-pocket resource inbound --stage=dev --name=inbox status
-pocket resource dsql backup --stage=dev --watch
-pocket resource dsql restore --stage=dev --latest
-pocket resource neon url --stage=dev
-```
-
-| リソース | コマンド |
-|---|---|
-| `vpc` | `yaml` / `status` / `create` / `update` / `destroy`（`--stage` を省略すると共通の `[vpc]` を使う） |
-| `container` | `yaml` / `status` / `url`（`--openpath`）/ `create` / `update` / `destroy`（`--with-secrets` / `-y`）/ `reload-env` / `status-env`（`--handler`）/ `secrets list`（`--show-values`）・`create-pocket-managed`・`delete-pocket-managed`。`--container` は container が 1 つなら省略可 |
-| `image` | `repo` / `uri` |
-| `s3` | `context` / `status` / `create` / `destroy` |
-| `rds` / `dsql` | `status` / `endpoint`（`--format text\|json`）/ `destroy` |
-| `dsql` | `backup`（`--vault` / `--iam-role-arn` / `--retention-days` / `--watch`）/ `backup-status`（`--job-id` / `--watch`）/ `restore`（recovery point の ARN か `--latest`、`--yes` / `--skip-backup`。再開は `--resume --job-id`）/ `restore-status`（`--job-id`）。手順は [dsql](#dsql) と同じ |
-| `neon` | `context` / `status` / `create` / `reset-database` / `branch-out`（`--base-stage`）/ `delete`（`-y`）/ `store-url`（`--key` / `--force`）/ `url`（`--live`）。API key は環境変数 `NEON_API_KEY` から読む。**実験的**（Neon の実アカウントでは確認していない。[neon](#neon)） |
-| `cloudfront` | `yaml` / `context` / `status` / `create` / `update` / `destroy`（`-y`）/ `upload`（`--skip-build`）/ `prune`（`--route` / `--dry-run` / `-y`）。`--name` を省略すると全部 |
-| `cloudfront-keys` / `cloudfront-waf` | `yaml` / `status` / `destroy`（`-y`） |
-| `inbound` | `status` / `yaml` / `reconcile` / `destroy`（`-y`）/ `copy`（`--receipt-id` / `--to-stage` / `--to-name`）/ `import`（`--manifest-key` / `--handler`）/ `redrive`（`--queue delivery\|worker` / `--limit`）。`--stage` と `--name` はサブコマンドの前に書く |
-
-削除は確認してから行います。`vpc` / `s3` / `rds` / `dsql` の `destroy` と `container secrets delete-pocket-managed` には `-y` が無く、必ず確認します（Python 版と同じ）。標準入力が閉じている（非対話）ときは何も消さずに終了します。
-
-Python 版との違いは次のとおりです。
-
-- `--stage` を省略して `POCKET_DEPLOY_STAGE` も無いときは、入力を求めずにエラーで止まります（`vpc` を除く）
-- 削除予定の managed secret を restore しません（[`pocket status`](#pocket-rs-status) と同じ）
-- `inbound` は Context を組んでから受信口を選ぶので、Context の組み立てに要る照会（hosted zone など）も行います
-- 受信口の `copy` / `redrive` で、受信情報や DLQ の message が JSON でない（必要な項目が無い）ときは、検査に落ちたときと同じ文言で止まります（Python 版は traceback で止まります。どちらも何も書かず、何も消しません）
-- `dsql restore` / `restore-status` で、切り替えの後に新しい cluster が `Name` タグで見つからないときは、endpoint を公開せずにエラーで止まります（`restore --resume` の再実行で続きから進みます）
-
-`backup cleanup` と `cleanup-deprecated` も Rust 版があります（`pocket backup cleanup --stage=dev` / `pocket cleanup-deprecated --stage=dev`）。オプション・出力・確認は [pocket backup cleanup](#pocket-backup-cleanup) / [pocket cleanup-deprecated](#pocket-cleanup-deprecated) と同じです。
-
-### pocket waf {#pocket-rs-waf}
-
-CloudFront の WAF の IP allowlist（IPSet の中身）と、レート超過として追跡中の IP を扱います。コマンド名・オプション・出力・確認は Python 版 `pocket waf …` と同じです（使い方は [設定ガイドの waf](configuration.md#waf)）。
+CloudFront の WAF の IP allowlist（IPSet の中身）と、レート超過として追跡中の IP を扱います。使い方は [設定ガイドの waf](configuration.md#waf) を参照してください。
 
 ```bash
 pocket waf ip list --name=admin --stage=dev
@@ -568,13 +418,11 @@ pocket waf ip clear --name=admin --stage=dev     # 確認あり (--yes で省略
 pocket waf ratelimit list --name=admin --stage=dev
 ```
 
-`ratelimit list` は pocket.toml の宣言ではなく、deploy 済みの WebACL の rate rule を読みます。IPSet の更新は LockToken を付けて行い、別の更新と競合したとき（`WAFOptimisticLockException`）は再試行せずにエラーで止まります（Python 版と同じ。もう一度実行してください）。
+`ratelimit list` は pocket.toml の宣言ではなく、deploy 済みの WebACL の rate rule を読みます。IPSet の更新は LockToken を付けて行い、別の更新と競合したとき（`WAFOptimisticLockException`）は再試行せずにエラーで止まります（もう一度実行してください）。
 
-Python 版との違いは、`--stage` を省略して `POCKET_DEPLOY_STAGE` も無いときに入力を求めずエラーで止まることです。
+### pocket permissions
 
-### pocket permissions {#pocket-rs-permissions}
-
-deploy に要る AWS の Action と、pocket が使う IAM role の定義・名前を出力します。コマンド名・オプション・出力は Python 版 `pocket permissions …` と同じです（使い方は [AWS 権限](../permissions/aws.md#permissions-list) と [IAM role を事前に作る](../permissions/aws.md#external-roles)）。
+deploy に要る AWS の Action と、pocket が使う IAM role の定義・名前を出力します。使い方は [AWS 権限](../permissions/aws.md#permissions-list) と [IAM role を事前に作る](../permissions/aws.md#external-roles) を参照してください。
 
 ```bash
 pocket permissions list --stage=prod                  # 1 行 1 Action
@@ -585,51 +433,13 @@ pocket permissions role-names --stage=prod
 
 `list` と `role-names` は pocket.toml だけを読み、AWS には接続しません。`roles` は `--account-id` を省略すると `sts:GetCallerIdentity` で account を取得します。
 
-Python 版との違いは次のとおりです。
-
-- `--stage` を省略して `POCKET_DEPLOY_STAGE` も無いときは、入力を求めずにエラーで止まります
-- `roles` は [`pocket context`](#pocket-rs-context) と同じく Context を組むときに `domain` の hosted zone を引きます。Route53 に該当する hosted zone が無い（または `route53:ListHostedZones` の権限が無い）と、`hosted_zone_id` を指定していない限りエラーで止まります。Python 版の `roles` は hosted zone を引きません
-
-### pocket django {#pocket-rs-django}
-
-Django の [`init`](#pocket-django-init) / [`deploy`](#pocket-django-deploy) / [`promote`](#pocket-django-promote) / [`build`](#pocket-django-build) / [`manage`](#pocket-django-manage) / [`resetdb`](#pocket-django-resetdb) / [`deploystatic`](#pocket-django-deploystatic) / [`storage upload`](#pocket-django-storage-upload) の Rust 版です。コマンド名・オプション・確認の順は Python 版 `pocket django …` と同じです。Rust 版は Django を import しません（storage の upload 先は pocket.toml だけで決まります）。project の Python を呼ぶのは collectstatic（`manage.py collectstatic`）と、`init` の django-environ の確認だけです。
-
-```bash
-pocket django init
-pocket django deploy --stage=dev
-pocket django promote --stage=stg --commit-hash=<full-sha>
-pocket django deploystatic --stage=dev
-pocket django storage upload management --stage=dev
-pocket django manage migrate --stage=dev
-pocket django manage createsuperuser --username=admin --noinput --stage=dev
-pocket django resetdb --stage=dev
-```
-
-`deploy` / `promote` は [`pocket deploy`](#pocket-rs-deploy) / [`promote`](#pocket-rs-promote) と同じ手順で stage を deploy し、Python 版と同じく static を Lambda の更新より先に upload して、deploy の後に migrate と URL の表示を行います。同じ stack・同じ bucket・同じ state を使うので、Python 版 `pocket django deploy` と同じ stage を行き来して構いません。`build` は [`pocket build`](#pocket-rs-build) の別名です。
-
-`manage` は Python 版と同じく、management command の handler を非同期で呼び出し、CloudWatch Logs の出力を表示します。handler が成功の印を出さないまま終わったとき・`--timeout-seconds`（既定 120 秒）までに終わらなかったときは終了コード 1 で止まります。`--stage` と `--timeout-seconds` は command の後ろに書いても読みます（`--` より後ろは command にそのまま渡します）。
-
-Python 版との違いは次のとおりです。
-
-- `--stage` を省略して `POCKET_DEPLOY_STAGE` も無いときは、入力を求めずにエラーで止まります
-- S3 への upload（`deploy` / `promote` / `deploystatic` / `storage upload`）は AWS CLI を使わず、Rust 版が直接行います。AWS CLI のインストールは要りません
-    - 上げ直すかどうかは**内容**（S3 の ETag とローカルの MD5）で決めます。Python 版の `aws s3 sync` はサイズと更新時刻で決めていました。内容が同じファイルは、collectstatic で作り直されても上げ直しません
-    - `--delete` で、ローカルの出力先にファイルが 1 つも無いときは、S3 の object を消さずにエラーで止まります（build の失敗や path の誤りで prefix を丸ごと消さないため）
-    - `storage upload` は `aws s3 sync …` のコマンド行の代わりに `<ローカル> -> s3://<bucket>/<location>` を 1 行出し、上げる・消すファイルを 1 行ずつ出します（`--dryrun` も同じ）
-- `init` は django-environ が入っているかを project の Python（`uv` があれば `uv run python`、無ければ `python3` / `python`）に聞きます。Python 版は pocket を動かしている Python で確かめます
-- 削除予定の managed secret を restore しません（[`pocket status`](#pocket-rs-status) と同じ。`manage` / `resetdb`）
-
-### pocket version {#pocket-rs-version}
-
-版の番号だけを 1 行で出力します（`pocket --version` は `pocket X.Y.Z` の形）。
-
-```bash
-pocket version
-```
+`roles` は [`pocket context`](#pocket-context) と同じく、Context を組むときに `domain` の hosted zone を引きます。
 
 ---
 
 ## Django コマンド
+
+CLI は Django を import しません（storage の upload 先は pocket.toml だけで決まります）。project の Python を呼ぶのは collectstatic（`manage.py collectstatic`）と、`init` の django-environ の確認（`uv` があれば `uv run python`、無ければ `python3` / `python`）だけです。S3 への upload は CLI が直接行い、AWS CLI は要りません。上げ直すかどうかは内容（S3 の ETag とローカルの MD5）で決めるので、内容が同じファイルは collectstatic で作り直されても上げ直しません。
 
 ### pocket django init
 
@@ -743,7 +553,9 @@ pocket django manage createsuperuser --username=admin --email=admin@example.com 
 | オプション | 説明 |
 |-----------|------|
 | `--stage` | 対象ステージ |
-| `--timeout-seconds` | ログ表示のタイムアウト（秒） |
+| `--timeout-seconds` | ログ表示のタイムアウト（秒。既定 120） |
+
+management command の handler を非同期で呼び出し、CloudWatch Logs の出力を表示します。handler が成功の印を出さないまま終わったとき・`--timeout-seconds` までに終わらなかったときは終了コード 1 で止まります。`--stage` と `--timeout-seconds` は command の後ろに書いても読みます（`--` より後ろは command にそのまま渡します）。
 
 ### pocket django resetdb
 
@@ -784,6 +596,7 @@ pocket django deploystatic --stage=dev
     削除すると、旧デプロイのアセットを参照中のリクエスト (キャッシュ済み HTML や
     切替前の Lambda が返すページ) や過去 commit への rollback が壊れる可能性が
     あるためです。不要ファイルの掃除をしたいときだけ `--delete` を付けてください。
+    ローカルの出力先にファイルが 1 つも無いときは、S3 の object を消さずにエラーで止まります。
 
 静的ファイルの publish を deploy / promote から切り離したい場合
 (CI と資産更新で publish 経路を分ける等) は、staticfiles 宣言に
@@ -810,7 +623,7 @@ pocket django storage upload management --stage=dev
 | `--delete` | S3側の不要ファイルを削除 |
 | `--dryrun` | 実行内容を表示するのみ |
 
-ローカル側は `filesystem`、デプロイ先は `s3` で定義されている必要があります。
+ローカル側は `filesystem`、デプロイ先は `s3` で定義されている必要があります。`<ローカル> -> s3://<bucket>/<location>` を 1 行出し、上げる・消すファイルを 1 行ずつ出します（`--dryrun` も同じ）。
 
 ??? example "使い方の例"
     `pocket.toml` でローカルとリモートのストレージを対応付けます。
@@ -834,7 +647,25 @@ pocket django storage upload management --stage=dev
 
 ## リソースコマンド {#resource-commands}
 
-個別リソースの状態確認や管理を行います。
+個別リソースの状態確認や管理を行います。作成・更新・削除は `pocket deploy` / `destroy` と同じ実装を使います。
+
+| リソース | コマンド |
+|---|---|
+| `vpc` | `yaml` / `status` / `create` / `update` / `destroy`（`--stage` を省略すると共通の `[vpc]` を使う） |
+| `container` | `yaml` / `status` / `url`（`--openpath`）/ `create` / `update` / `destroy`（`--with-secrets` / `-y`）/ `reload-env` / `status-env`（`--handler`）/ `secrets list`（`--show-values`）・`create-pocket-managed`・`delete-pocket-managed`。`--container` は container が 1 つなら省略可 |
+| `image` | `repo` / `uri` |
+| `s3` | `context` / `status` / `create` / `destroy` |
+| `rds` / `dsql` | `status` / `endpoint`（`--format text\|json`）/ `destroy` |
+| `dsql` | `backup`（`--vault` / `--iam-role-arn` / `--retention-days` / `--watch`）/ `backup-status`（`--job-id` / `--watch`）/ `restore`（recovery point の ARN か `--latest`、`--yes` / `--skip-backup`。再開は `--resume --job-id`）/ `restore-status`（`--job-id`）。手順は [dsql](#dsql) と同じ |
+| `neon` | `context` / `status` / `create` / `reset-database` / `branch-out`（`--base-stage`）/ `delete`（`-y`）/ `store-url`（`--key` / `--force`）/ `url`（`--live`）。API key は環境変数 `NEON_API_KEY` から読む。**実験的**（Neon の実アカウントでは確認していない。[neon](#neon)） |
+| `cloudfront` | `yaml` / `context` / `status` / `create` / `update` / `destroy`（`-y`）/ `upload`（`--skip-build`）/ `prune`（`--route` / `--dry-run` / `-y`）。`--name` を省略すると全部 |
+| `cloudfront-keys` / `cloudfront-waf` | `yaml` / `status` / `destroy`（`-y`） |
+| `inbound` | `status` / `yaml` / `reconcile` / `destroy`（`-y`）/ `copy`（`--receipt-id` / `--to-stage` / `--to-name`）/ `import`（`--manifest-key` / `--handler`）/ `redrive`（`--queue delivery\|worker` / `--limit`）。`--stage` と `--name` はサブコマンドの前に書く |
+
+削除は確認してから行います。`vpc` / `s3` / `rds` / `dsql` の `destroy` と `container secrets delete-pocket-managed` には `-y` が無く、必ず確認します。標準入力が閉じている（非対話）ときは何も消さずに終了します。
+
+- `inbound` は Context を組んでから受信口を選ぶので、Context の組み立てに要る照会（hosted zone など）も行います
+- `dsql restore` / `restore-status` で、切り替えの後に新しい cluster が `Name` タグで見つからないときは、endpoint を公開せずにエラーで止まります（`restore --resume` の再実行で続きから進みます）
 
 ### container
 
@@ -847,9 +678,6 @@ pocket resource container url --stage=dev
 
 # CloudFormation YAMLを表示
 pocket resource container yaml --stage=dev
-
-# CloudFormation YAMLの差分を確認
-pocket resource container yaml-diff --stage=dev
 
 # CFNスタックの作成 / 更新（通常は pocket deploy 経由で実行）
 pocket resource container create --stage=dev
@@ -905,7 +733,7 @@ toml を読まない静的導出には Python API の `pocket.naming.ecr_repo_na
 ### neon
 
 !!! warning "実験的な機能です"
-    Neon 対応（[設定](configuration.md#neon)）は実験的な機能です。現在 Neon を使う利用中のプロジェクトが無く、Neon の実アカウントでの動作確認を継続していません。`pocket resource neon` のコマンド（Python 版・Rust 版 `pocket resource neon`）は、予告なく変更・廃止することがあります。
+    Neon 対応（[設定](configuration.md#neon)）は実験的な機能です。現在 Neon を使う利用中のプロジェクトが無く、Neon の実アカウントでの動作確認を継続していません。`pocket resource neon` のコマンドは、予告なく変更・廃止することがあります。
 
 `pocket resource neon` のコマンド（`context` を除く）は、Neon の API キーを環境変数
 `NEON_API_KEY` から読みます。`.env` は読みません。API キーを読むのはこのコマンド群だけです。
@@ -1061,9 +889,6 @@ pocket resource cloudfront status --stage=dev
 # CloudFormation YAMLを表示
 pocket resource cloudfront yaml --stage=dev
 
-# CloudFormation YAMLの差分を確認
-pocket resource cloudfront yaml-diff --stage=dev
-
 # コンテキスト（テンプレートに渡される変数）を表示
 pocket resource cloudfront context --stage=dev
 
@@ -1109,9 +934,6 @@ CloudFront 署名付き URL 用の鍵リソースを管理します。`signing_k
 # CloudFormation YAMLを表示
 pocket resource cloudfront-keys yaml --stage=dev
 
-# CloudFormation YAMLの差分を確認
-pocket resource cloudfront-keys yaml-diff --stage=dev
-
 # 状態確認
 pocket resource cloudfront-keys status --stage=dev
 
@@ -1124,7 +946,7 @@ pocket resource cloudfront-keys yaml --stage=dev --name=media
 
 ### cloudfront_waf
 
-CloudFront にアタッチする WAFv2 (IP allowlist / レートリミット) リソースを管理します。`waf` が設定されたディストリビューションのみ対象です。IPSet の中身の更新は `pocket waf ip ...`、レート超過として追跡中の IP の表示は `pocket waf ratelimit list` で行います（Rust 版は [`pocket waf`](#pocket-rs-waf)。[設定ガイドの waf](configuration.md#waf) 参照）。
+CloudFront にアタッチする WAFv2 (IP allowlist / レートリミット) リソースを管理します。`waf` が設定されたディストリビューションのみ対象です。IPSet の中身の更新は `pocket waf ip ...`、レート超過として追跡中の IP の表示は `pocket waf ratelimit list` で行います（[`pocket waf`](#pocket-waf)・[設定ガイドの waf](configuration.md#waf) 参照）。
 
 ```bash
 # 状態確認
@@ -1132,9 +954,6 @@ pocket resource cloudfront-waf status --stage=dev
 
 # CloudFormation YAMLを表示
 pocket resource cloudfront-waf yaml --stage=dev
-
-# CloudFormation YAMLの差分を確認
-pocket resource cloudfront-waf yaml-diff --stage=dev
 
 # WAFリソースの削除
 pocket resource cloudfront-waf destroy --stage=dev
@@ -1148,9 +967,6 @@ pocket resource vpc status
 
 # CloudFormation YAMLを表示
 pocket resource vpc yaml
-
-# CloudFormation YAMLの差分を確認
-pocket resource vpc yaml-diff
 
 # CFNスタックの作成 / 更新（通常は pocket deploy 経由で実行）
 pocket resource vpc create
@@ -1203,9 +1019,4 @@ pocket resource cloudfront-keys yaml --stage=dev
 pocket resource vpc yaml
 ```
 
-`yaml-diff` サブコマンドでは、デプロイ済みのテンプレートとの差分を JSON で表示します。
-デプロイ前に変更内容を確認する際に使います。
-
-```bash
-pocket resource cloudfront yaml-diff --stage=dev
-```
+デプロイ済みの stack と差があるかは `pocket status`（`REQUIRE_UPDATE`）で確認します。

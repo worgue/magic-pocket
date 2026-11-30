@@ -1,7 +1,8 @@
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
-from pocket_cli.resources.neon import NeonApi, NeonNotFound
+
+from pocket.provisioning.neon import NeonApi, NeonNotFound
 
 
 def _fake_response(status_code: int, payload: dict) -> MagicMock:
@@ -39,9 +40,8 @@ def test_neon_api_get_returns_response_on_200():
 
 def test_neon_role_returns_none_when_role_missing():
     """branch はあるが role が 404 のとき role プロパティが None を返すこと"""
-    from pocket_cli.resources.neon import Branch, Neon
-
     from pocket.context import NeonContext
+    from pocket.provisioning.neon import Branch, Neon
 
     ctx = NeonContext(
         pg_version=15,
@@ -152,7 +152,7 @@ def test_neon_warns_when_default_branch_shadows_stage_branch(capsys):
     別の branch の URL を焼き、アプリが空 DB を参照した実害への回帰テスト
     (2026-07-24 受領の利用プロジェクト feedback)。
     """
-    from pocket_cli.resources.neon import Neon
+    from pocket.provisioning.neon import Neon
 
     neon = Neon(_shadowing_ctx(), api_key="fake")
     with (
@@ -170,7 +170,7 @@ def test_neon_warns_when_default_branch_shadows_stage_branch(capsys):
 
 def test_neon_no_warning_when_branch_name_specified(capsys):
     """branch_name を明示していれば stage 名 branch が存在しても警告しない"""
-    from pocket_cli.resources.neon import Neon
+    from pocket.provisioning.neon import Neon
 
     neon = Neon(_shadowing_ctx(branch_name_specified=True), api_key="fake")
     with (
@@ -184,7 +184,7 @@ def test_neon_no_warning_when_branch_name_specified(capsys):
 
 def test_neon_no_warning_when_stage_branch_absent(capsys):
     """未指定でも stage 名 branch が無ければ警告しない (新規 project の通常運用)"""
-    from pocket_cli.resources.neon import Neon
+    from pocket.provisioning.neon import Neon
 
     neon = Neon(_shadowing_ctx(stage="prod"), api_key="fake")
     with (
@@ -232,9 +232,8 @@ def test_neon_context_parent_branch_name_template():
 
 def test_neon_parent_branch_resolves_from_project():
     """parent_branch_name 指定時、project 内の同名ブランチを Branch として解決する"""
-    from pocket_cli.resources.neon import Branch, Neon
-
     from pocket.context import NeonContext
+    from pocket.provisioning.neon import Branch, Neon
 
     ctx = NeonContext(
         pg_version=15,
@@ -262,9 +261,8 @@ def test_neon_parent_branch_resolves_from_project():
 
 def test_neon_parent_branch_none_when_unset():
     """parent_branch_name 未指定なら parent_branch は None (= default 分岐)"""
-    from pocket_cli.resources.neon import Neon
-
     from pocket.context import NeonContext
+    from pocket.provisioning.neon import Neon
 
     ctx = NeonContext(
         pg_version=15,
@@ -298,7 +296,7 @@ def test_neon_create_branch_skips_post_when_branch_exists():
     Neon project 作成時に自動生成される default main が存在すると、無条件 POST は
     409 (branch already exists) で落ちる。branch が引ける場合はスキップして冪等にする。
     """
-    from pocket_cli.resources.neon import Branch, Neon
+    from pocket.provisioning.neon import Branch, Neon
 
     neon = Neon(_idempotency_ctx(), api_key="fake")
     with (
@@ -311,7 +309,7 @@ def test_neon_create_branch_skips_post_when_branch_exists():
 
 def test_neon_create_posts_branch_when_absent():
     """branch が無ければ create_branch は POST して新規作成する (従来動作の維持)"""
-    from pocket_cli.resources.neon import Neon
+    from pocket.provisioning.neon import Neon
 
     neon = Neon(_idempotency_ctx(), api_key="fake")
     # branch/endpoint cached_property を None にしておき、del での cache 無効化を通す
@@ -329,7 +327,7 @@ def test_neon_create_is_idempotent_when_branch_exists():
     default main を使う stage の初回 deploy が 409 にならず、既存 branch 上に
     db/role を bootstrap できることを保証する。
     """
-    from pocket_cli.resources.neon import Branch, Neon
+    from pocket.provisioning.neon import Branch, Neon
 
     neon = Neon(_idempotency_ctx(), api_key="fake")
     with (
@@ -342,18 +340,6 @@ def test_neon_create_is_idempotent_when_branch_exists():
         mock_create_branch.assert_not_called()
         mock_ensure_role.assert_called_once()
         mock_ensure_database.assert_called_once()
-
-
-def test_neon_resource_reexport_is_same_object():
-    """CLI 側の import は runtime package の再エクスポートで同一クラスを指す
-    (isinstance / patch.object の互換を保つ)。"""
-    import pocket_cli.resources.neon as cli_neon
-
-    from pocket.provisioning import neon as runtime_neon
-
-    assert cli_neon.Neon is runtime_neon.Neon
-    assert cli_neon.NeonApi is runtime_neon.NeonApi
-    assert cli_neon.ensure_and_compute_url is runtime_neon.ensure_and_compute_url
 
 
 def test_ensure_and_compute_url_builds_context_and_delegates():
@@ -444,47 +430,6 @@ def test_ensure_url_for_context_with_info_marks_created_branch():
     assert info.branch_created is True
 
 
-def test_store_url_resolution_echo_shows_branch_and_endpoint(capsys):
-    """store-url の解決表示が branch / endpoint を含み、URL (secret) を含まないこと"""
-    from pocket_cli.cli.neon_cli import _echo_store_url_resolution
-
-    from pocket.provisioning.neon import EnsureUrlInfo
-
-    info = EnsureUrlInfo(
-        url="postgres://myapp:pw@ep-x.host.example:5432/myapp?sslmode=require",
-        project_name="dev-myapp",
-        branch_name="main",
-        endpoint_host="ep-x.host.example",
-        branch_created=False,
-    )
-    _echo_store_url_resolution("dev", info)
-    err = capsys.readouterr().err.replace("\n", "")
-    assert "stage=dev" in err
-    assert "branch=main" in err
-    assert "endpoint=ep-x.host.example" in err
-    assert "pw" not in err.replace("ep-x", "")  # URL の password を出さない
-    assert "新規作成" not in err
-
-
-def test_store_url_resolution_echo_warns_on_created_branch(capsys):
-    """この実行で branch を新規作成した (= 空 DB に接続する) 場合は警告を添える"""
-    from pocket_cli.cli.neon_cli import _echo_store_url_resolution
-
-    from pocket.provisioning.neon import EnsureUrlInfo
-
-    info = EnsureUrlInfo(
-        url="postgres://myapp:pw@h:5432/myapp?sslmode=require",
-        project_name="dev-myapp",
-        branch_name="feature-x",
-        endpoint_host="h",
-        branch_created=True,
-    )
-    _echo_store_url_resolution("dev", info)
-    err = capsys.readouterr().err.replace("\n", "")
-    assert "新規作成" in err
-    assert "branch_name" in err
-
-
 def test_ensure_url_for_context_creates_branch_when_absent():
     """branch が無いとき ensure_url_for_context は parent から branch を作成する。"""
     from pocket.provisioning.neon import Neon, ensure_url_for_context
@@ -513,9 +458,8 @@ def test_neon_endpoint_prefers_read_write():
     endpoint type を見ないと一覧の並び次第で database_url が read_only ホストに
     なり、アプリの書き込みが全滅する (回帰テスト)。
     """
-    from pocket_cli.resources.neon import Branch, Neon
-
     from pocket.context import NeonContext
+    from pocket.provisioning.neon import Branch, Neon
 
     ctx = NeonContext(
         pg_version=15,
@@ -589,7 +533,7 @@ def test_neon_api_401_with_none_key_hints_missing_env(capsys):
 
 def test_neon_destroy_plan_branch_for_non_root():
     """非 root branch (parent_id あり) は従来どおり branch 単位で削除できる"""
-    from pocket_cli.resources.neon import Branch, Neon
+    from pocket.provisioning.neon import Branch, Neon
 
     neon = Neon(_idempotency_ctx(), api_key="fake")
     with patch.object(
@@ -604,7 +548,7 @@ def test_neon_destroy_plan_project_for_sole_root():
     root は branch 単位で削除できない (422: cannot delete the root branch) ため、
     branch delete を試みると destroy が異常終了していた (回帰テスト)。
     """
-    from pocket_cli.resources.neon import Branch, Neon
+    from pocket.provisioning.neon import Branch, Neon
 
     root = Branch(id="br-main", name="main")
     neon = Neon(_idempotency_ctx(), api_key="fake")
@@ -618,7 +562,7 @@ def test_neon_destroy_plan_project_for_sole_root():
 def test_neon_destroy_plan_blocked_when_root_has_siblings():
     """root branch でも他 branch が同居するなら project 削除は巻き添えになるため
     blocked (何も消さない)"""
-    from pocket_cli.resources.neon import Branch, Neon
+    from pocket.provisioning.neon import Branch, Neon
 
     root = Branch(id="br-main", name="main")
     sibling = Branch(id="br-x", name="sandbox", parent_id="br-main")
@@ -634,7 +578,7 @@ def test_neon_destroy_plan_blocked_when_root_has_siblings():
 
 def test_neon_destroy_plan_raises_when_branch_missing():
     """branch 不在で destroy_plan を呼んだら NeonNotFound (呼び出し側の前提確認)"""
-    from pocket_cli.resources.neon import Neon
+    from pocket.provisioning.neon import Neon
 
     neon = Neon(_idempotency_ctx(), api_key="fake")
     with patch.object(Neon, "branch", new=None):
@@ -644,7 +588,7 @@ def test_neon_destroy_plan_raises_when_branch_missing():
 
 def test_neon_delete_project_deletes_by_project_id():
     """delete_project は DELETE /projects/{project_id} を叩く"""
-    from pocket_cli.resources.neon import Neon, NeonApi
+    from pocket.provisioning.neon import Neon, NeonApi
 
     neon = Neon(_idempotency_ctx(), api_key="fake")
     with (
@@ -657,9 +601,8 @@ def test_neon_delete_project_deletes_by_project_id():
 
 def test_neon_branch_parses_parent_id_from_api_listing():
     """branch cached_property が API 一覧の parent_id を保持する (root 判定に必要)"""
-    from pocket_cli.resources.neon import Neon
-
     from pocket.context import NeonContext
+    from pocket.provisioning.neon import Neon
 
     ctx = NeonContext(
         pg_version=15,
@@ -687,11 +630,9 @@ def test_neon_branch_parses_parent_id_from_api_listing():
 
 def test_neon_database_url_percent_encodes_credentials():
     """password の特殊文字が percent-encode され、解析側の unquote と対称なこと"""
-    from pocket_cli.resources.neon import Neon, Role
-
     from pocket.context import NeonContext
     from pocket.django.db_url import parse_database_url_credentials
-    from pocket.provisioning.neon import Endpoint
+    from pocket.provisioning.neon import Endpoint, Neon, Role
 
     ctx = NeonContext(
         pg_version=15,
@@ -729,10 +670,8 @@ def test_neon_masked_database_url_hides_password_and_skips_reveal():
     `pocket resource neon status` が password 込み URL を出力して session log に
     secret が残った実害への回帰テスト (2026-07-24 受領の利用プロジェクト feedback)。
     """
-    from pocket_cli.resources.neon import Neon, Role
-
     from pocket.context import NeonContext
-    from pocket.provisioning.neon import Endpoint
+    from pocket.provisioning.neon import Endpoint, Neon, Role
 
     ctx = NeonContext(
         pg_version=15,

@@ -1,5 +1,5 @@
 //! Django の storage の解決 (Python 版 `pocket/django/utils.py` の `get_storages` /
-//! `get_static_storage_s3_options` と `pocket_cli/django_cli.py` の
+//! `get_static_storage_s3_options` と `django_cli.py` の
 //! `get_deploystatic_local_storage`)。
 //!
 //! storage は pocket.toml 由来の Context (と `GeneralContext`) だけで決まり、Django の設定は

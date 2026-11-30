@@ -1,11 +1,6 @@
-"""pocket.permissions.compute_actions と pocket permissions list CLI のテスト。"""
+"""pocket.permissions.compute_actions のテスト。"""
 
 from __future__ import annotations
-
-import json
-
-from click.testing import CliRunner
-from pocket_cli.cli.permissions_cli import permissions
 
 from pocket.permissions import action_groups, compute_actions
 from pocket.settings import Settings
@@ -527,27 +522,3 @@ def test_action_groups_is_single_source_for_compute_actions():
         },
     )
     assert set(compute_actions(settings)).issubset(union)
-
-
-def test_cli_text_output(use_toml):
-    use_toml("tests/data/toml/default.toml")
-    runner = CliRunner()
-    result = runner.invoke(permissions, ["list", "--stage", "dev"])
-    assert result.exit_code == 0, result.output
-    lines = result.output.strip().splitlines()
-    assert "cloudformation:*" in lines
-    assert "cloudfront:*" in lines  # default.toml には [cloudfront.main] がある
-    assert "ec2:*" in lines  # [vpc] と awscontainer.vpc がある
-
-
-def test_cli_json_output(use_toml):
-    use_toml("tests/data/toml/default.toml")
-    runner = CliRunner()
-    result = runner.invoke(permissions, ["list", "--stage", "dev", "--format", "json"])
-    assert result.exit_code == 0, result.output
-    payload = json.loads(result.output)
-    assert "actions" in payload
-    assert isinstance(payload["actions"], list)
-    assert "cloudformation:*" in payload["actions"]
-    # JSON 出力でも重複なし
-    assert len(payload["actions"]) == len(set(payload["actions"]))

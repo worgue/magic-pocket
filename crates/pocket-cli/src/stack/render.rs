@@ -1,8 +1,8 @@
 //! Jinja2 の template の描画 (Python 版 `render_template` と同じ結果)。
 //!
-//! template は Python 版 CLI のパッケージにあるものをそのまま埋め込む (移行中は
-//! 1 か所で保守する)。Jinja2 (Python) と minijinja で出力が変わる箇所は、ここで
-//! Python 側に合わせる:
+//! template (`templates/cloudformation/`) は Jinja2 の記法で、0.49 までは Python 版 CLI が
+//! Jinja2 で描画していた。deploy 済みの stack の template hash を変えないよう、minijinja と
+//! 出力が変わる箇所は Jinja2 に合わせる:
 //!
 //! - 値の出力: `True` / `False` / `None` (minijinja は `true` / `false` / `none`)
 //! - `tojson`: `json.dumps(sort_keys=True)` の文字列 (区切り `", "` / `": "`、
@@ -21,86 +21,69 @@ use serde_json::Value as Json;
 pub const TEMPLATES: &[(&str, &str)] = &[
     (
         "cloudfront",
-        include_str!(
-            "../../../../packages/magic-pocket-cli/pocket_cli/templates/cloudformation/cloudfront.yaml"
-        ),
+        include_str!("../../templates/cloudformation/cloudfront.yaml"),
     ),
     (
         "cloudfront_acm",
-        include_str!(
-            "../../../../packages/magic-pocket-cli/pocket_cli/templates/cloudformation/cloudfront_acm.yaml"
-        ),
+        include_str!("../../templates/cloudformation/cloudfront_acm.yaml"),
     ),
     (
         "cloudfront_keys",
-        include_str!(
-            "../../../../packages/magic-pocket-cli/pocket_cli/templates/cloudformation/cloudfront_keys.yaml"
-        ),
+        include_str!("../../templates/cloudformation/cloudfront_keys.yaml"),
     ),
     (
         "cloudfront_waf",
-        include_str!(
-            "../../../../packages/magic-pocket-cli/pocket_cli/templates/cloudformation/cloudfront_waf.yaml"
-        ),
+        include_str!("../../templates/cloudformation/cloudfront_waf.yaml"),
     ),
     (
         "container",
-        include_str!(
-            "../../../../packages/magic-pocket-cli/pocket_cli/templates/cloudformation/container.yaml"
-        ),
+        include_str!("../../templates/cloudformation/container.yaml"),
     ),
     (
         "cf_function_api_host.js",
-        include_str!(
-            "../../../../packages/magic-pocket-cli/pocket_cli/templates/cloudformation/cf_function_api_host.js"
-        ),
+        include_str!("../../templates/cloudformation/cf_function_api_host.js"),
     ),
     (
         "cf_function_basic_auth_prelude.js",
-        include_str!(
-            "../../../../packages/magic-pocket-cli/pocket_cli/templates/cloudformation/cf_function_basic_auth_prelude.js"
-        ),
+        include_str!("../../templates/cloudformation/cf_function_basic_auth_prelude.js"),
     ),
     (
         "cf_function_cache_control.js",
-        include_str!(
-            "../../../../packages/magic-pocket-cli/pocket_cli/templates/cloudformation/cf_function_cache_control.js"
-        ),
+        include_str!("../../templates/cloudformation/cf_function_cache_control.js"),
     ),
     (
         "cf_function_deploy_hash_strip.js",
-        include_str!(
-            "../../../../packages/magic-pocket-cli/pocket_cli/templates/cloudformation/cf_function_deploy_hash_strip.js"
-        ),
+        include_str!("../../templates/cloudformation/cf_function_deploy_hash_strip.js"),
     ),
     (
         "cf_function_host_redirect_prelude.js",
-        include_str!(
-            "../../../../packages/magic-pocket-cli/pocket_cli/templates/cloudformation/cf_function_host_redirect_prelude.js"
-        ),
+        include_str!("../../templates/cloudformation/cf_function_host_redirect_prelude.js"),
     ),
     (
         "cf_function_spa_auth.js",
-        include_str!(
-            "../../../../packages/magic-pocket-cli/pocket_cli/templates/cloudformation/cf_function_spa_auth.js"
-        ),
+        include_str!("../../templates/cloudformation/cf_function_spa_auth.js"),
     ),
     (
         "cf_function_spa_fallback.js",
-        include_str!(
-            "../../../../packages/magic-pocket-cli/pocket_cli/templates/cloudformation/cf_function_spa_fallback.js"
-        ),
+        include_str!("../../templates/cloudformation/cf_function_spa_fallback.js"),
     ),
     (
         "vpc",
-        include_str!(
-            "../../../../packages/magic-pocket-cli/pocket_cli/templates/cloudformation/vpc.yaml"
-        ),
+        include_str!("../../templates/cloudformation/vpc.yaml"),
     ),
 ];
 
+#[cfg(test)]
+thread_local! {
+    /// 最後に描画した template の変数 (vector の `*.input.json` を書き直すため)
+    pub static LAST_VARIABLES: std::cell::RefCell<Option<Json>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// `cloudformation/<名前>.yaml` を `variables` で描画する
 pub fn render_template(name: &str, variables: &Json) -> Result<String> {
+    #[cfg(test)]
+    LAST_VARIABLES.set(Some(variables.clone()));
     Ok(drop_control_lines(&render_source(name, variables)?))
 }
 
@@ -190,7 +173,7 @@ fn indent(value: String, width: usize, kwargs: Kwargs) -> Result<String, Error> 
 }
 
 /// `json.dumps(sort_keys=True)` と同じ並び (key の code point 順)
-fn sort_keys(value: Json) -> Json {
+pub fn sort_keys(value: Json) -> Json {
     match value {
         Json::Object(map) => {
             let mut entries: Vec<(String, Json)> =
@@ -244,7 +227,7 @@ pub fn split_lines(text: &str) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stack::testing::{each_stack, read_json, read_text};
+    use crate::stack::testing::{each_stack, read_json, read_text, update_vectors};
 
     #[test]
     fn test_split_lines_matches_python() {
@@ -280,10 +263,13 @@ mod tests {
         );
     }
 
-    /// Python が template に渡した変数 (`*.input.json`) をそのまま描画すると、
-    /// Python の描画結果とバイト一致する (minijinja と Jinja2 の差が無いこと)
+    /// vector の変数 (`*.input.json`) をそのまま描画すると、期待値とバイト一致する
+    /// (Python 版 CLI が Jinja2 で描画した結果を固定したもの)
     #[test]
-    fn test_render_matches_python_with_python_variables() {
+    fn test_render_matches_vector_variables() {
+        if update_vectors() {
+            return; // 書き直しは vector_tests が行う
+        }
         let mut count = 0;
         each_stack(|dir, stack| {
             let Some(input_file) = stack["input_file"].as_str() else {
@@ -301,7 +287,7 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{}: {e:#}", dir.join(input_file).display()));
             assert!(
                 got.clone() + "\n" == want,
-                "{} の描画が Python と違います:\n{}",
+                "{} の描画が vector と違います:\n{}",
                 dir.join(input_file).display(),
                 first_difference(&got, &want)
             );
@@ -313,11 +299,11 @@ mod tests {
     fn first_difference(got: &str, want: &str) -> String {
         for (i, (g, w)) in got.lines().zip(want.lines()).enumerate() {
             if g != w {
-                return format!("{} 行目\n  rust:   {g:?}\n  python: {w:?}", i + 1);
+                return format!("{} 行目\n  rust:   {g:?}\n  vector: {w:?}", i + 1);
             }
         }
         format!(
-            "行数が違います (rust {} / python {})",
+            "行数が違います (rust {} / vector {})",
             got.lines().count(),
             want.lines().count()
         )

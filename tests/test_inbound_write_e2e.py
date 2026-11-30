@@ -6,8 +6,8 @@ stack で止まるため、部品ごとに通す)。
 moto は inbound / inbound-domain の stack を作れない (`AWS::SES::EmailIdentity` と
 `AWS::CloudWatch::Alarm` に対応していない)。stack の作成・更新・削除は Rust 側の fake の
 テストで見て、ここでは同じ名前・同じ output の stack と SES の rule をテスト側で置き、
-検査の部品が AWS の API を正しく読むことを確かめる。Python 版の実装にも同じ状態を
-判定させて、結果が一致することを見る。
+検査の部品が AWS の API を正しく読むことを確かめる。期待する判定は、
+Python 版 CLI (0.49 まで) と同じ結果を固定したもの。
 
 moto で通せない範囲 (Rust 側の fake のテストで見る):
 
@@ -37,34 +37,6 @@ print(json.dumps({
     "inbound": {name: inlet.resource_name for name, inlet in ctx.inbound.items()},
     "domain": {name: d.stack_name for name, d in ctx.inbound_domain.items()},
 }))
-"""
-
-_PY_POST = """
-import sys
-from pocket.context import Context
-from pocket_cli.resources.inbound import Inbound
-ctx = Context.from_toml(stage=sys.argv[1])
-for inlet in ctx.inbound.values():
-    try:
-        Inbound(inlet).ensure_post_deploy_state()
-    except ValueError as error:
-        print(error)
-        sys.exit(0)
-print("ok")
-"""
-
-_PY_PREPARE_DOMAIN = """
-import sys
-from pocket.context import Context
-from pocket_cli.resources.inbound_domain import InboundDomain
-ctx = Context.from_toml(stage=sys.argv[1])
-for domain in ctx.inbound_domain.values():
-    try:
-        InboundDomain(domain).prepare_deploy()
-    except ValueError as error:
-        print(str(error).splitlines()[0])
-        sys.exit(0)
-print("ok")
 """
 
 DOMAIN = "mail.example.com"
@@ -283,7 +255,7 @@ def test_inbound_prepare_resolves_rule_set(pocket_rs, moto_endpoint, tmp_path):
     assert "既存ルール other と競合します" in error
 
 
-def test_inbound_post_agrees_with_python(pocket_rs, moto_endpoint, tmp_path):
+def test_inbound_post_checks_receipt_rule(pocket_rs, moto_endpoint, tmp_path):
     region = "us-west-1"
     root = _project(tmp_path, _toml(region, "inbpost", _inbound()))
     stack = _names(pocket_rs, root, region)["inbound"]["support"]
@@ -294,11 +266,10 @@ def test_inbound_post_agrees_with_python(pocket_rs, moto_endpoint, tmp_path):
 
     rule = _deployed_inbound(moto_endpoint, region, stack, enabled=True)
     _ok(pocket_rs, root, region, "inbound-post")
-    assert _py(pocket_rs, root, region, _PY_POST) == "ok"
     # deploy 済みの受信口は、次の deploy の前の検査も通る
     _ok(pocket_rs, root, region, "inbound-prepare")
 
-    # stack の外で rule を書き換えると、Rust も Python も不一致で止まる
+    # stack の外で rule を書き換えると、不一致で止まる
     message = "SES受信ルールがdeployした宣言と一致しません"
     for change in (
         {"Enabled": False},
@@ -307,7 +278,6 @@ def test_inbound_post_agrees_with_python(pocket_rs, moto_endpoint, tmp_path):
     ):
         ses.update_receipt_rule(RuleSetName=RULE_SET, Rule={**rule, **change})
         assert message in _fails(pocket_rs, root, region, "inbound-post")
-        assert _py(pocket_rs, root, region, _PY_POST) == message
     ses.update_receipt_rule(RuleSetName=RULE_SET, Rule=rule)
     _ok(pocket_rs, root, region, "inbound-post")
 
@@ -401,7 +371,6 @@ def test_inbound_domain_prepare_rejects_existing_identity(
     root = _project(tmp_path, _toml(region, "inbdom", _inbound()))
     stack = _names(pocket_rs, root, region)["domain"][DOMAIN]
     _ok(pocket_rs, root, region, "inbound-domain-prepare")
-    assert _py(pocket_rs, root, region, _PY_PREPARE_DOMAIN) == "ok"
 
     # pocket が作っていない identity は取り込まない
     sesv2 = _client("sesv2", moto_endpoint, region)
@@ -413,12 +382,10 @@ def test_inbound_domain_prepare_rejects_existing_identity(
         f"aws sesv2 delete-email-identity --email-identity {DOMAIN} --region {region}"
         in error
     )
-    assert _py(pocket_rs, root, region, _PY_PREPARE_DOMAIN).startswith(first_line)
 
     # stack が在れば、identity は pocket のもの
     _put_stack(moto_endpoint, region, stack, {"MxValue": "10 inbound-smtp"})
     _ok(pocket_rs, root, region, "inbound-domain-prepare")
-    assert _py(pocket_rs, root, region, _PY_PREPARE_DOMAIN) == "ok"
 
 
 def test_inbound_domain_confirm_and_delete(pocket_rs, moto_endpoint, tmp_path):

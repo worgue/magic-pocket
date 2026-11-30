@@ -1,4 +1,4 @@
-//! ECR の書き込み (Python 版 `pocket_cli/resources/aws/ecr.py` の retag / sync / delete)。
+//! ECR の書き込み (Python 版 `resources/aws/ecr.py` の retag / sync / delete)。
 
 use anyhow::{anyhow, Context as _, Result};
 use aws_config::SdkConfig;

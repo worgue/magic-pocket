@@ -17,7 +17,7 @@ import pytest
 
 REGION = "ap-southeast-1"
 
-# Python 版の実装で managed secret を読む (store ごとの {key: 値})
+# runtime の実装で managed secret を読む (store ごとの {key: 値})
 _PY_SECRETS = """
 import json, sys
 from pocket.context import Context

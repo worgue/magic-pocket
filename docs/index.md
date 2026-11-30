@@ -87,7 +87,8 @@ graph LR
 ```bash
 # インストール（PyPI）
 uv add "magic-pocket[django]"    # runtime ライブラリ (Django プロジェクトは [django] 付き)
-uv add --dev magic-pocket-cli    # deploy CLI (`pocket` コマンド)
+# CLI (`pocket` コマンド。Python の要らない単一バイナリ。X.Y.Z は magic-pocket と同じ版)
+curl -fsSL https://github.com/worgue/magic-pocket/raw/main/install.sh | sh -s -- X.Y.Z
 
 # Djangoプロジェクトで初期設定を生成
 pocket django init

@@ -2,28 +2,19 @@
 
 - pocket.toml schema: [cloudfront.<name>].enable_origin_verify と validation
 - context: 有効時に managed secret POCKET_ORIGIN_VERIFY_SECRET が自動注入される
-- mediator: origin_verify_secret 型の生成
-- CFn template: OriginCustomHeaders / viewer IP header が出る/出ない
 - client_ip パーサ: IPv4 / IPv6 / port 付きの各形式
 - OriginVerifyMiddleware: no-op / 403 / REMOTE_ADDR 正規化
 """
 
 from __future__ import annotations
 
-from typing import Any
-from unittest import mock
-
 import pytest
-from pocket_cli.mediator import Mediator
-from pocket_cli.resources.aws.cloudformation import CloudFrontStack
 from pydantic import ValidationError
 
 from pocket import settings
 from pocket.context import (
     ORIGIN_VERIFY_SECRET_KEY,
-    CloudFrontContext,
     Context,
-    RouteContext,
 )
 from pocket.django.client_ip import parse_viewer_ip
 from pocket.django.origin_verify import (
@@ -119,67 +110,6 @@ def test_context_no_managed_secret_when_disabled():
     # secrets を宣言していないので origin verify 無効なら secrets context も作られない
     assert context.container["main"].shared_secrets is None
     assert context.cloudfront["web"].enable_origin_verify is False
-
-
-# ---------------------------------------------------------------------------
-# mediator
-# ---------------------------------------------------------------------------
-
-
-def test_mediator_generates_origin_verify_secret(base_settings):
-    mediator = Mediator(Context.from_settings(base_settings))
-    spec = settings.ManagedSecretSpec(type="origin_verify_secret")
-    value = mediator._generate_secret(spec)
-    assert isinstance(value, str)
-    # token_hex(32) = 64 hex chars
-    assert len(value) == 64
-    int(value, 16)  # hex として valid
-
-
-# ---------------------------------------------------------------------------
-# CFn template
-# ---------------------------------------------------------------------------
-
-
-def _cf_lambda_context(*, enable_origin_verify: bool = True) -> CloudFrontContext:
-    return CloudFrontContext(
-        name="web",
-        region="ap-northeast-1",
-        s3_region="ap-northeast-1",
-        stage="dev",
-        slug="dev-testprj-web",
-        bucket_name="dev-testprj-bucket",
-        resource_prefix="dev-testprj-",
-        routes=[RouteContext(type="lambda", handler="wsgi", is_default=True)],
-        api_origins={"main.wsgi": "dev-testprj-main-wsgi-api-domain"},
-        enable_origin_verify=enable_origin_verify,
-    )
-
-
-def test_template_includes_origin_custom_header_when_secret_present():
-    ctx = _cf_lambda_context()
-    with mock.patch("boto3.client"):
-        yaml = CloudFrontStack(ctx, origin_verify_secret_value="deadbeefsecret").yaml
-    assert "OriginCustomHeaders" in yaml
-    assert "X-Pocket-Origin-Verify" in yaml
-    assert "deadbeefsecret" in yaml
-
-
-def test_template_omits_origin_custom_header_without_secret():
-    ctx = _cf_lambda_context(enable_origin_verify=False)
-    with mock.patch("boto3.client"):
-        yaml = CloudFrontStack(ctx, origin_verify_secret_value="").yaml
-    assert "OriginCustomHeaders" not in yaml
-    assert "X-Pocket-Origin-Verify" not in yaml
-
-
-def test_api_host_function_injects_viewer_ip():
-    """viewer IP 転送は flag 非依存で lambda route に常時入る。"""
-    ctx = _cf_lambda_context(enable_origin_verify=False)
-    with mock.patch("boto3.client"):
-        yaml = CloudFrontStack(ctx, origin_verify_secret_value="").yaml
-    assert "x-pocket-viewer-ip" in yaml
-    assert "event.viewer.ip" in yaml
 
 
 # ---------------------------------------------------------------------------
@@ -296,35 +226,6 @@ def test_mw_passthrough_when_match_but_no_viewer_ip(monkeypatch):
     out = mw(req)
     assert out is sentinel
     assert req.META["REMOTE_ADDR"] == "10.0.0.1"
-
-
-def test_prepare_deploy_loads_secret_for_consistent_hash():
-    """prepare_deploy 後の stack hash が update 時 (secret 込み) と一致すること
-
-    fresh インスタンスの空 secret で hash を計算すると deploy 済み hash と
-    永遠に一致せず REQUIRE_UPDATE が続き、ensure_post_deploy_state の安全網も
-    無効化される (回帰テスト)。
-    """
-    from pocket_cli.resources.cloudfront import CloudFront
-
-    ctx = _cf_lambda_context()
-    store = type(
-        "Store", (), {"secrets": {ORIGIN_VERIFY_SECRET_KEY: "deadbeefsecret"}}
-    )()
-    secrets_ctx = type("Sc", (), {"pocket_store": store})()
-    m_context = type("Mc", (), {"secrets": secrets_ctx})()
-    mediator: Any = type("M", (), {"context": m_context})()
-
-    with mock.patch("boto3.client"):
-        cf = CloudFront(ctx)
-        cf.prepare_deploy(mediator)
-        prepared_hash = cf.stack._template_hash
-        update_hash = CloudFrontStack(
-            ctx, origin_verify_secret_value="deadbeefsecret"
-        )._template_hash
-
-    assert cf._origin_verify_secret_value == "deadbeefsecret"
-    assert prepared_hash == update_hash
 
 
 def test_mw_forbids_non_ascii_header_without_500(monkeypatch):

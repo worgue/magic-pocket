@@ -32,7 +32,7 @@ commit の書き直しが要る)。
 
 ### 開発環境の Python
 
-配布パッケージ (`magic-pocket` / `magic-pocket-cli`) の `requires-python` は `>=3.10` ですが、
+配布パッケージ (`magic-pocket`) の `requires-python` は `>=3.10` ですが、
 **開発環境 (`dev` group) は Python 3.11 以上**です (`pyproject.toml` の
 `[tool.uv.dependency-groups] dev = { requires-python = ">=3.11" }`)。3.10 で
 `uv sync --all-groups` すると dev group の一部が入らず、pre-commit / pytest が動きません。
@@ -95,8 +95,8 @@ uv run pyright
   count = result[0]
   ```
 
-- **boto3 client を引数で受け取るとき**: `mypy-boto3-*` の client 型を注釈する (`def ensure_role(iam_client: IAMClient, ...)`、import は `if TYPE_CHECKING:` 内)。deploy 権限の同期テスト (`tests/test_permissions_sync.py`) が型注釈で呼び出しを追跡しており、注釈の無い client 引数はテストで落ちる。新しい service は `pyproject.toml` の `boto3-stubs-lite` の extras に足す
-- **Rust 版 CLI から AWS の API を呼ぶとき**: 同じテストが `crates/pocket-cli/src` の `.send()` /
+- **boto3 client を引数で受け取るとき**: `mypy-boto3-*` の client 型を注釈する (`def read(client: S3Client, ...)`、import は `if TYPE_CHECKING:` 内)。deploy 権限の同期テスト (`tests/test_permissions_sync.py`) が型注釈で runtime (`pocket/`) の呼び出しを追跡しており、注釈の無い client 引数はテストで落ちる。新しい service は `pyproject.toml` の `boto3-stubs-lite` の extras に足す
+- **CLI (Rust) から AWS の API を呼ぶとき**: 同じテストが `crates/pocket-cli/src` の `.send()` /
   `.into_paginator()` を走査し、呼ぶ API が `pocket/permissions.py` に無いと落ちる。
   `client.operation()...send()` の形で書く (builder を変数に入れるなら同じ関数の `let`)。
   AWS でない `.send()` (reqwest) と、署名した HTTP で呼ぶ API は、テストの表
@@ -121,25 +121,25 @@ uv run pyright
 
 ### パッケージ構成と依存方針
 
-このリポジトリは Python 2 パッケージ + Rust CLI の構成です。依存を追加・移設する際は、どれに属する変更かを必ず意識してください。
+このリポジトリは Python の runtime パッケージ + Rust の CLI / runtime lib の構成です。依存を追加・移設する際は、どれに属する変更かを必ず意識してください。
 
 - **`magic-pocket` (runtime, リポジトリルート)**: Lambda ランタイムに同梱される。全ユーザーの Lambda にバンドルされるため、**依存は最小限に保つ**こと。新規の実行時依存を安易に追加しない。
-- **`magic-pocket-cli` (`packages/magic-pocket-cli/`)**: deploy / CLI 専用。`requests` 等の重い依存はこちらに置く。
-- **`magic-pocket-cli-rs` (`crates/pocket-cli/`、bin `pocket`)**: CLI の Rust 版 (段階移行中。
-  現状は `static` 系と `settings`)。**Rust に移したコマンドの新機能は Rust 版だけに実装する**
-  (静的系は Rust 版に一本化済みで、Python 版 `pocket static` は Rust 版の導入への
-  案内だけを出す stub)。
-  未移植のコマンドは Python 版だけに実装する。
-  どのコマンドがどちらかは `docs/guide/cli.md` の「コマンドごとの実装の所在」の表が正で、
-  移植したら表を更新する。
+- **`magic-pocket-cli-rs` (`crates/pocket-cli/`、bin `pocket`)**: CLI。新機能・不具合修正はここだけに入れる
+  (Python 版 CLI は 0.49 系で廃止した。コメントの「Python 版」はそれを指す)。
   Rust lib (`crates/pocket-rs`) には CLI 用の依存を足さない (runtime の依存を増やさない)。
-- **CloudFormation template (`packages/magic-pocket-cli/pocket_cli/templates/cloudformation/`)**:
-  Python 版と Rust 版 (`crates/pocket-cli/src/stack/`) が同じファイルを描画する。stack の
-  `pocket:template_hash` タグは描画後のテキストの hash なので、**コメント 1 文字の変更でも
-  全利用者の stack が REQUIRE_UPDATE になる**。template や template に渡す変数を変えたら
-  `just vectors` で `tests/data/template_vectors` を作り直し、Rust 側を直して
-  `tests/test_template_vectors.py` と `cargo test -p magic-pocket-cli-rs` を両方 green にする。
-  template に渡す変数は値だけにする (メソッドを持つオブジェクトを渡さない。生成器が検査する)
+- **`magic-pocket-rs` (`crates/pocket-rs/`)**: Rust の runtime lib (利用側の Lambda に入る)。
+- **`magic-pocket-cli` (`packages/magic-pocket-cli/`)**: PyPI に出す廃止の案内の stub。依存なし・entry point
+  1 ファイルだけで、機能を足さない。案内の版を publish した後に directory ごと消す。
+- **CloudFormation template (`crates/pocket-cli/templates/cloudformation/`)**:
+  `crates/pocket-cli/src/stack/` が描画する。stack の `pocket:template_hash` タグは描画後のテキストの hash
+  なので、**コメント 1 文字の変更でも全利用者の stack が REQUIRE_UPDATE になる** (template の中の
+  `pocket_cli/…` という古い path のコメントも、このため直していない)。
+  期待値は `tests/data/template_vectors` に固定している (Python 版 CLI の出力を引き継いだもの)。
+  template や template に渡す変数を意図して変えたら `just vectors` で期待値を書き直し、差分を review して
+  `cargo test -p magic-pocket-cli-rs --no-default-features` を green にする。書き直すのは manifest の
+  `stacks`・template のテキスト・`*.input.json`・`roles.json` で、manifest の入力側
+  (`input` / `stage` / `context` / `external` / `stack_external`) と `documents.json` は手で書く
+  (新しい入力は入力側だけの manifest.json を置いて `just vectors`)
 - **`magic-pocket-settings` (`crates/pocket-settings/`)**: pocket.toml の設定モデルの Rust 版
   (runtime lib と CLI の両方が使う)。Python の `pocket.settings` との一致は共有 test vector で固定している。
   **Python の設定モデル (`pocket/settings.py` 等) を変えたら `just vectors` で
@@ -149,10 +149,12 @@ uv run pyright
   1 ファイル 1 欠陥の fixture (`tests/data/toml_errors/`) を足す (カバレッジ検査が field の不足を落とす)。
   example の pocket.toml に実値を書き戻したまま `just vectors` を回すと vector に実値が入るので、
   書き戻しを戻してから回す
+- **permissions の表 (`pocket/permissions.py` と `crates/pocket-cli/src/permissions.rs`)**: 表・判定を変えたら
+  両方を直し、`just vectors` で `tests/data/permissions_vectors` を作り直す (`groups` / `list` / `role-names` は
+  runtime から、`roles` は CLI から書かれる)。`tests/test_permissions_vectors.py` と
+  `cargo test -p magic-pocket-cli-rs --no-default-features` を両方 green にする
 
-CLI 専用だったロジックを runtime 側へ移設して公開 API 化する場合（例: 外部 provisioner から import 共有させる）、その依存を runtime に持ち込まないこと。**HTTP なら `requests` ではなく stdlib `urllib` で書き換える**（`pocket.provisioning.neon` はこの方針で実装済み）。やむを得ず runtime に依存を足す判断が要る場合は、**ユーザーに確認**してください。
-
-なお CLI が runtime の新モジュールを import（re-export 含む）するようになったら、`packages/magic-pocket-cli/pyproject.toml` の `magic-pocket>=X.Y.Z` pin を、そのモジュールが載る版へ**必ず引き上げる**こと（古い runtime との組み合わせで import 落ちを防ぐ）。
+runtime の公開 API (例: 外部 provisioner から import 共有させる `pocket.provisioning`) に HTTP が要るときは、**`requests` ではなく stdlib `urllib` で書く**（`pocket.provisioning.neon` はこの方針で実装済み）。やむを得ず runtime に依存を足す判断が要る場合は、**ユーザーに確認**してください。
 
 ### 設定 (pocket.toml) を追加するときの方針
 

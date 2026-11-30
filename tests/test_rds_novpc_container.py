@@ -19,7 +19,6 @@ VPC 外 container では [rds] を無いものとして扱い、env / IAM policy
 
 import pytest
 
-from pocket.context import Context
 from pocket.settings import Settings
 
 _TOML = """\
@@ -56,54 +55,6 @@ def _write_toml(tmp_path):
     p = tmp_path / "pocket.toml"
     p.write_text(_TOML)
     return str(p)
-
-
-def test_novpc_container_yaml_has_no_rds_ingress(use_toml, tmp_path):
-    from pocket_cli.resources.aws.cloudformation import ContainerStack
-
-    use_toml(_write_toml(tmp_path))
-    context = Context.from_toml(stage="dev")
-    yaml = ContainerStack(context.container["v2"], rds_context=context.rds).yaml
-    # LambdaSecurityGroup は vpc 無しでは定義されないため、参照が残っていると
-    # CreateStack の validation に落ちる。定義・参照とも無いことを確認する
-    # (テンプレート由来の説明コメントに資源名が残るため、定義 (name:) と
-    # 参照 (Ref:) の形で判定する)
-    assert "LambdaSecurityGroup:" not in yaml
-    assert "Ref: LambdaSecurityGroup" not in yaml
-    assert "LambdaRDSAccess:" not in yaml
-
-
-def test_vpc_container_yaml_keeps_rds_ingress(use_toml, tmp_path):
-    from pocket_cli.resources.aws.cloudformation import ContainerStack
-
-    use_toml(_write_toml(tmp_path))
-    context = Context.from_toml(stage="dev")
-    yaml = ContainerStack(context.container["main"], rds_context=context.rds).yaml
-    assert "LambdaRDSAccess" in yaml
-    assert "LambdaSecurityGroup:" in yaml
-
-
-def test_novpc_container_has_no_rds_envs_and_policies(use_toml, tmp_path):
-    from pocket_cli.resources.aws.cloudformation import ContainerStack
-
-    use_toml(_write_toml(tmp_path))
-    context = Context.from_toml(stage="dev")
-    stack = ContainerStack(context.container["v2"], rds_context=context.rds)
-    yaml = stack.yaml
-    assert "POCKET_RDS_SECRET_ARN" not in yaml
-    assert "POCKET_RDS_ENDPOINT" not in yaml
-    assert not any("access-rds" in name for name in stack.lambda_role.inline_policies)
-
-
-def test_vpc_container_keeps_rds_envs_and_policies(use_toml, tmp_path):
-    from pocket_cli.resources.aws.cloudformation import ContainerStack
-
-    use_toml(_write_toml(tmp_path))
-    context = Context.from_toml(stage="dev")
-    stack = ContainerStack(context.container["main"], rds_context=context.rds)
-    yaml = stack.yaml
-    assert "POCKET_RDS_SECRET_ARN" in yaml
-    assert any("access-rds" in name for name in stack.lambda_role.inline_policies)
 
 
 def test_novpc_container_rejects_rds_database_url(use_toml, tmp_path):

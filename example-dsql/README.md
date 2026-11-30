@@ -98,7 +98,7 @@ SES identity (Easy DKIM) / DKIM CNAME / MX を受信ドメインの stack とし
 検証完了まで待つ (`domain` は placeholder なので実値へ書き戻す):
 
 ```sh
-/app/.venv/bin/pocket deploy --stage sandbox -y
+pocket deploy --stage sandbox -y
 DSQL_HOST=<endpoint> just schema-apply                                    # mails テーブル
 ```
 
@@ -113,7 +113,7 @@ inbound bucket の `raw/` と `metadata/` に原本と受信情報が揃うこ�
 
 ```sh
 just front-build                                  # pocket は frontend/build を再ビルドしない
-/app/.venv/bin/pocket deploy --stage sandbox -y   # CFn + SPA (DB に触らない)
+pocket deploy --stage sandbox -y                  # CFn + SPA (DB に触らない)
 DSQL_HOST=<endpoint> just schema-apply            # 初回のみ: テーブルを作る
 ```
 

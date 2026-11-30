@@ -1,13 +1,11 @@
-"""object_hash の設定検証・context・Django storage の選択・CloudFront template。"""
+"""object_hash の設定検証・context・Django storage の選択。"""
 
 from __future__ import annotations
 
-import yaml as yaml_lib
-from pocket_cli.resources.aws.cloudformation import CloudFrontStack
 from pytest import raises
 
 from pocket import settings
-from pocket.context import CloudFrontContext, Context, RouteContext
+from pocket.context import Context, RouteContext
 from pocket.django.context import DjangoStorageContext
 from pocket.django.settings import DjangoStorage
 from pocket.django.utils import get_storages
@@ -124,43 +122,3 @@ def test_django_storage_object_hash_requires_static():
         DjangoStorageContext.from_settings(
             storage, cloudfront_distributions={"web": cf}
         )
-
-
-def _stack(routes):
-    ctx = CloudFrontContext(
-        name="web",
-        region="ap-northeast-1",
-        s3_region="ap-northeast-1",
-        stage="dev",
-        domain="cdn.example.com",
-        hosted_zone_id_override="ZPARENT",
-        slug="dev-testprj-web",
-        bucket_name="dev-testprj-bucket",
-        resource_prefix="dev-testprj-",
-        routes=routes,
-    )
-    stack = CloudFrontStack(ctx)
-    stack._resolve_acm_arn = lambda: "arn:aws:acm:us-east-1:0:certificate/x"
-    stack._resolve_waf_arn = lambda: None
-    return stack
-
-
-def test_cloudfront_template_object_hash_route():
-    """cache-control の Function は付き、deploy_hash の strip Function は付かない。"""
-    routes = [
-        RouteContext(is_default=True, origin_path="/spa", is_spa=True),
-        RouteContext.from_settings(_route(), cloudfront_name="web"),
-    ]
-    stack = _stack(routes)
-    resources = yaml_lib.safe_load(stack.yaml)["Resources"]
-    assert "CacheControlFunctionStatic" in resources
-    assert "DeployHashStripFunctionStatic" not in resources
-    assert "DeployHashCachePolicyStatic" not in resources
-    behaviors = resources["CloudFrontDistribution"]["Properties"]["DistributionConfig"][
-        "CacheBehaviors"
-    ]
-    static = [b for b in behaviors if b["PathPattern"] == "/static/*"][0]
-    assert static["CachePolicyId"] == "658327ea-f89d-4fab-a63d-7e88639e58f6"
-    assert [a["EventType"] for a in static["FunctionAssociations"]] == [
-        "viewer-response"
-    ]

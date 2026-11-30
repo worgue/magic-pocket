@@ -1,5 +1,5 @@
 //! CloudFront の stack と、stack の外に持つ状態 (bucket policy・KVS) の手順。Python 版
-//! `pocket_cli/resources/cloudfront.py` の update / ensure_post_deploy_state / delete。
+//! `resources/cloudfront.py` の update / ensure_post_deploy_state / delete。
 //!
 //! bucket policy は distribution の id が決まってからでないと書けず、KVS の値
 //! (token_secret / basic 認証) は template に入れないので、どちらも stack の完了後に書く。

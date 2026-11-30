@@ -1,4 +1,4 @@
-//! S3 bucket の作成・設定・削除 (Python 版 `pocket_cli/resources/s3.py` と
+//! S3 bucket の作成・設定・削除 (Python 版 `resources/s3.py` と
 //! `resources/aws/s3_utils.py`)。
 //!
 //! 設定 (public access block / CORS / versioning / lifecycle) は宣言的に合わせる:

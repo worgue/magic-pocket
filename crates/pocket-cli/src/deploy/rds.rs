@@ -1,5 +1,5 @@
 //! Aurora PostgreSQL (Serverless v2) の cluster の手順。Python 版
-//! `pocket_cli/resources/rds.py` の deploy_init / create / update / delete。
+//! `resources/rds.py` の deploy_init / create / update / delete。
 //!
 //! create の各段は「既に在れば再利用」で冪等にしてある (途中で失敗した deploy を
 //! やり直せる)。AWS の呼び出しは [`RdsAws`] / [`Stacks`] / [`StoredValues`] の裏に置き、

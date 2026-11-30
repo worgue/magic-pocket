@@ -1,4 +1,4 @@
-//! template vector (`tests/data/template_vectors`) を読むテスト用の補助。
+//! template vector (`tests/data/template_vectors`) を読み書きするテスト用の補助。
 
 use std::path::{Path, PathBuf};
 
@@ -14,6 +14,25 @@ pub fn read_text(path: &Path) -> String {
 
 pub fn read_json(path: &Path) -> Json {
     serde_json::from_str(&read_text(path)).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// 期待値を書き直すか (`POCKET_UPDATE_VECTORS=1 cargo test`)。template や描画を意図して
+/// 変えたときに使い、出た差分を review してから commit する。CI では設定しない
+pub fn update_vectors() -> bool {
+    std::env::var("POCKET_UPDATE_VECTORS").is_ok_and(|v| v == "1")
+}
+
+/// 内容が変わるときだけ書く
+pub fn write_text(path: &Path, text: &str) {
+    if std::fs::read_to_string(path).is_ok_and(|old| old == text) {
+        return;
+    }
+    std::fs::write(path, text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+}
+
+/// vector のファイルの書き方 (indent 2 + 末尾の改行)。key の順は変えない
+pub fn pretty(value: &Json) -> String {
+    serde_json::to_string_pretty(value).expect("JSON") + "\n"
 }
 
 /// manifest.json のあるディレクトリ (入力 × stage) を名前順に返す

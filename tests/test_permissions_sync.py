@@ -9,7 +9,7 @@ cloudfront-keyvaluestore:*)。
 必要 Action の発生源は 2 系統あり、それぞれ別の検知器でカバーする:
 
 - (a) 明示 boto3 呼び出し駆動 → AST 解析 (`collect_boto3_usage`)。
-  `pocket/` + `pocket_cli/` の `boto3.client("X")` と、そのクライアントへの
+  runtime (`pocket/`) の `boto3.client("X")` と、そのクライアントへの
   メソッド呼び出しを抽出し、`action_groups()` 全グループの union が包含する
   ことを検証する。
 - (b) CloudFormation 駆動 (リソース作成 / スタックタグ伝播) → 生テンプレートの
@@ -70,18 +70,8 @@ from botocore import xform_name
 from pocket.permissions import action_groups
 
 _REPO = Path(__file__).resolve().parent.parent
-_SCAN_ROOTS = [
-    _REPO / "pocket",
-    _REPO / "packages" / "magic-pocket-cli" / "pocket_cli",
-]
-_TEMPLATE_DIR = (
-    _REPO
-    / "packages"
-    / "magic-pocket-cli"
-    / "pocket_cli"
-    / "templates"
-    / "cloudformation"
-)
+_SCAN_ROOTS = [_REPO / "pocket"]
+_TEMPLATE_DIR = _REPO / "crates" / "pocket-cli" / "templates" / "cloudformation"
 
 # boto3 の service 名と IAM Action prefix が異なるもの
 _SERVICE_TO_IAM_PREFIX = {
@@ -95,13 +85,7 @@ _META_METHODS = {"get_paginator", "get_waiter", "can_paginate", "close"}
 
 # deploy ロールに不要な (service, method) の明示除外。
 # 追加する場合は「なぜ不要か (runtime 専用 / 解析の誤帰属)」を必ずコメントで書くこと。
-_EXCLUDED_CALLS: set[tuple[str, str]] = {
-    # 解析の誤帰属: container_cli.list_secrets が同一関数内の
-    # 同名ローカル変数 `client` を分岐で sm / ssm 両方に束縛するため、
-    # get_secret_value が ssm 側にも帰属する。実際は secretsmanager 側の
-    # 呼び出しで secretsmanager:* によりカバー済み。
-    ("ssm", "get_secret_value"),
-}
+_EXCLUDED_CALLS: set[tuple[str, str]] = set()
 
 # CFn リソース型 → その作成/更新/削除/タグ伝播に deploy ロールが必要とする Action。
 # 新しいリソース型をテンプレートに追加すると、この表に無い限り
@@ -370,8 +354,7 @@ def collect_boto3_usage() -> tuple[set[str], set[tuple[str, str]]]:  # noqa: C90
             types = _boto3_type_names(tree)
             for fn in functions:
                 local = {k: set(v) for k, v in bound_global.items()}
-                # client を引数で受け取るヘルパー (iam_roles.ensure_role 等) は
-                # 引数の型注釈で service に紐づける
+                # client を引数で受け取るヘルパーは引数の型注釈で service に紐づける
                 for arg in _params(fn):
                     svcs = _annotation_services(arg.annotation, types)
                     if svcs:
@@ -486,7 +469,7 @@ def find_uncovered_boto3(allowed: list[str]) -> dict[str, str]:
     返り値: {問題の説明キー: 詳細}。空なら同期している。
     """
     services, calls = collect_boto3_usage()
-    return _find_uncovered_calls(services, calls, allowed, "deploy コード (Python)")
+    return _find_uncovered_calls(services, calls, allowed, "runtime (Python)")
 
 
 def find_uncovered_template_actions(allowed: list[str]) -> dict[str, str]:
@@ -695,10 +678,9 @@ def find_undeclared_signed_http(root: Path | None = None) -> list[str]:
 
 
 def test_boto3_service_prefixes_covered():
-    """deploy コードが触る全 service prefix が action group に宣言されている。
+    """runtime が触る全 service prefix が action group に宣言されている。
 
-    cloudfront-keyvaluestore (8f6de94) / dsql / tag の「新 service prefix の
-    取りこぼし」クラスの再発防止。
+    「新 service prefix の取りこぼし」クラスの再発防止。
     """
     problems = {
         k: v
@@ -762,20 +744,20 @@ def test_client_params_are_typed():
 def test_untyped_client_param_detector(tmp_path):
     """未注釈の client 引数を検出し、注釈付き・client 以外の型は対象外にする。"""
     (tmp_path / "helpers.py").write_text(
-        "from mypy_boto3_iam import IAMClient\n"
+        "from mypy_boto3_ssm import SSMClient\n"
         "from jinja2 import Environment\n"
         "def untyped(client, name):\n"
-        "    client.create_role(RoleName=name)\n"
-        "def typed(client: IAMClient, name):\n"
-        "    client.create_role(RoleName=name)\n"
-        "def paginated(ec2):\n"
-        "    ec2.get_paginator('describe_nat_gateways')\n"
+        "    client.put_parameter(Name=name)\n"
+        "def typed(client: SSMClient, name):\n"
+        "    client.put_parameter(Name=name)\n"
+        "def paginated(ssm):\n"
+        "    ssm.get_paginator('get_parameters_by_path')\n"
         "def not_a_client(env: Environment):\n"
-        "    env.get_template('x')\n"
+        "    env.put_parameter('x')\n"
     )
     assert find_untyped_client_params([tmp_path]) == [
-        f"{tmp_path / 'helpers.py'}:3 untyped(client).create_role",
-        f"{tmp_path / 'helpers.py'}:7 paginated(ec2).get_paginator",
+        f"{tmp_path / 'helpers.py'}:3 untyped(client).put_parameter",
+        f"{tmp_path / 'helpers.py'}:7 paginated(ssm).get_paginator",
     ]
 
 
@@ -788,16 +770,10 @@ def test_analyzer_tracks_known_callsites():
     services, calls = collect_boto3_usage()
     # 過去事故 #1: pocket/utils.py の明示呼び出し
     assert ("route53", "list_hosted_zones") in calls
-    # 過去事故 #3: 多行 client 生成 (cloudfront.py:149)
-    assert "cloudfront-keyvaluestore" in services
-    # get_client() パターン (cloudformation.py)
-    assert ("cloudformation", "create_stack") in calls
-    # paginator パターン (dsql.py)
-    assert ("dsql", "list_clusters") in calls
-    # self.x = boto3.client パターン + resourcegroupstaggingapi
-    assert ("resourcegroupstaggingapi", "tag_resources") in calls
-    # 型注釈付きの client 引数 (iam_roles.py)
-    assert ("iam", "create_role") in calls
+    # self.client = boto3.client パターン (secretsmanager.py / ssm.py)
+    assert ("secretsmanager", "restore_secret") in calls
+    assert ("ssm", "put_parameter") in calls
+    assert {"route53", "secretsmanager", "ssm"} <= services
 
 
 def test_rust_actions_covered():
@@ -934,19 +910,19 @@ def test_regression_iam_tag_role():
 
 def test_regression_cloudfront_keyvaluestore():
     """過去事故 #3 (8f6de94): 宣言から消すと prefix レベルで検知する。"""
-    problems = find_uncovered_boto3(_allowed_without("cloudfront-keyvaluestore:*"))
+    problems = find_uncovered_rust(_allowed_without("cloudfront-keyvaluestore:*"))
     assert "prefix:cloudfront-keyvaluestore" in problems
 
 
 def test_regression_dsql():
     """実装着手時に発見したギャップ #4: dsql:* を消すと検知する。"""
-    problems = find_uncovered_boto3(_allowed_without("dsql:*"))
+    problems = find_uncovered_rust(_allowed_without("dsql:*"))
     assert "prefix:dsql" in problems
 
 
 def test_regression_tag():
     """ギャップ #5: tag 系を消すと検知する (resourcegroupstaggingapi)。"""
-    problems = find_uncovered_boto3(
+    problems = find_uncovered_rust(
         _allowed_without("tag:TagResources", "tag:UntagResources")
     )
     assert "prefix:tag" in problems
@@ -960,23 +936,21 @@ def test_regression_scheduler():
 
 def test_regression_iam_list_role_policies():
     """ギャップ #7 (本検知器の初回実行で発見): ロール削除時の inline policy
-    列挙 (iam_roles.delete_role)。消すと boto3 解析が検知する。"""
-    problems = find_uncovered_boto3(_allowed_without("iam:ListRolePolicies"))
+    列挙。消すと Rust の走査が検知する。"""
+    problems = find_uncovered_rust(_allowed_without("iam:ListRolePolicies"))
     assert "action:iam:ListRolePolicies" in problems
 
 
 def test_regression_rds_ssm_delete_parameter():
     """ギャップ #8 (本検知器の初回実行で発見): RDS static password の
-    SSM パラメータ削除 (rds.py)。消すと boto3 解析が検知する。
+    SSM パラメータ削除。消すと Rust の走査が検知する。
     DeleteParameters (複数形, ssm group) では DeleteParameter (単数形) を
     カバーできない点に注意。"""
-    problems = find_uncovered_boto3(_allowed_without("ssm:DeleteParameter"))
+    problems = find_uncovered_rust(_allowed_without("ssm:DeleteParameter"))
     assert "action:ssm:DeleteParameter" in problems
 
 
 def test_regression_rust_only_action():
     """Rust 版 CLI の呼び出しも、宣言から消すと検知する (署名 HTTP の宣言を含む)。"""
-    problems = find_uncovered_rust(_allowed_without("iam:ListRolePolicies"))
-    assert "action:iam:ListRolePolicies" in problems
     problems = find_uncovered_rust(_allowed_without("cloudfront:*"))
     assert "action:cloudfront:CreateInvalidation" in problems

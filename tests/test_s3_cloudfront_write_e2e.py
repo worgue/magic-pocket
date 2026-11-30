@@ -2,8 +2,8 @@
 
 部品の入口は非表示の `pocket deploy-parts` (通しの deploy は moto で作れない
 stack で止まるため、部品ごとに通す)。
-Rust が書いたものを Python 版の実装で読み、Python 版が書いたものを Rust が壊さないことを
-見る (同じ bucket / policy を両方の CLI が扱う移行期間の前提)。
+Rust が書いたものを AWS の API で読み、Python 版 CLI (0.49 まで) が書いたものと
+同じ状態をテスト側で置いて、Rust が壊さないことを見る。
 
 moto の CloudFormation は CloudFront / ACM / WAF のリソースを作れず、KVS の API も無い。
 cloudfront の stack は、最新と判定される印 (template の hash) と output を付けた単純な
@@ -16,51 +16,12 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
-import sys
 from pathlib import Path
 
 import boto3
 import pytest
 
 REGION = "ap-southeast-1"
-
-# Python 版の実装で S3 bucket の状態を判定する
-_PY_S3_STATUS = """
-import sys
-from pocket.context import Context
-from pocket_cli.resources.s3 import S3
-ctx = Context.from_toml(stage=sys.argv[1])
-print(S3(ctx.s3, cloudfront_contexts=ctx.cloudfront).status)
-"""
-
-# Python 版の実装で S3 bucket を作る
-_PY_S3_CREATE = """
-import sys
-from pocket.context import Context
-from pocket_cli.resources.s3 import S3
-ctx = Context.from_toml(stage=sys.argv[1])
-S3(ctx.s3, cloudfront_contexts=ctx.cloudfront).create()
-"""
-
-# Python 版の実装で cloudfront の stack 名と bucket policy の状態を見る
-_PY_CLOUDFRONT = """
-import json, sys
-from pocket.context import Context
-from pocket_cli.resources.cloudfront import CloudFront
-ctx = Context.from_toml(stage=sys.argv[1])
-cf = CloudFront(ctx.cloudfront[sys.argv[2]])
-if sys.argv[3] == "stack-name":
-    print(cf.stack.name)
-elif sys.argv[3] == "policy-require-update":
-    print(json.dumps(cf.bucket_policy_require_update))
-elif sys.argv[3] == "ensure-policy":
-    cf._ensure_bucket_policy()
-elif sys.argv[3] == "upload":
-    cf.upload(skip_build=True)
-elif sys.argv[3] == "managed-assets":
-    cf.upload_managed_assets()
-"""
-
 
 pytestmark = pytest.mark.usefixtures("moto_versioning_root")
 
@@ -112,18 +73,6 @@ def _ok(pocket_rs, root: Path, part: str, *args: str):
     return result
 
 
-def _py(pocket_rs, root: Path, script: str, *args: str):
-    result = subprocess.run(  # noqa: S603 sys.executable + 固定スクリプト
-        [sys.executable, "-c", script, "prod", *args],
-        cwd=root,
-        env=_env(pocket_rs),
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stderr
-    return result
-
-
 def _bucket(project: str) -> str:
     return f"prod-{project}-pocket"
 
@@ -172,15 +121,69 @@ def _s3_settings(s3, bucket: str) -> dict:
     }
 
 
-def test_bucket_created_by_rust_is_completed_for_python(
-    tmp_path, pocket_rs, moto_endpoint
-):
+def _s3_status(pocket_rs, root: Path) -> str:
+    result = subprocess.run(  # noqa: S603 shell=False + 制御された引数
+        [str(pocket_rs.binary), "status", "--stage", "prod"],
+        cwd=root,
+        env=_env(pocket_rs),
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    (line,) = [x for x in result.stderr.splitlines() if x.startswith("S3 status: ")]
+    return line.removeprefix("S3 status: ")
+
+
+def _create_python_bucket(s3, bucket: str) -> None:
+    """Python 版 CLI が `_S3_FULL` から作る bucket を、同じ引数の API 呼び出しで置く"""
+    s3.create_bucket(
+        Bucket=bucket, CreateBucketConfiguration={"LocationConstraint": REGION}
+    )
+    s3.put_public_access_block(
+        Bucket=bucket,
+        PublicAccessBlockConfiguration={
+            "BlockPublicAcls": True,
+            "IgnorePublicAcls": True,
+            "BlockPublicPolicy": True,
+            "RestrictPublicBuckets": True,
+        },
+    )
+    cors = {
+        "AllowedOrigins": ["https://*.cloudfront.net"],
+        "AllowedMethods": ["GET", "PUT"],
+        "AllowedHeaders": ["*"],
+        "MaxAgeSeconds": 3600,
+    }
+    s3.put_bucket_cors(Bucket=bucket, CORSConfiguration={"CORSRules": [cors]})
+    s3.put_bucket_versioning(
+        Bucket=bucket, VersioningConfiguration={"Status": "Enabled"}
+    )
+    rules = [
+        {
+            "ID": "tmp",
+            "Status": "Enabled",
+            "Filter": {"Prefix": "tmp/"},
+            "Expiration": {"Days": 7},
+        },
+        {
+            "ID": "old",
+            "Status": "Enabled",
+            "Filter": {"Prefix": ""},
+            "NoncurrentVersionExpiration": {"NoncurrentDays": 30},
+        },
+    ]
+    s3.put_bucket_lifecycle_configuration(
+        Bucket=bucket, LifecycleConfiguration={"Rules": rules}
+    )
+
+
+def test_bucket_create_and_reconcile(tmp_path, pocket_rs, moto_endpoint):
     project = "s3rs"
     root = _project(tmp_path, _toml(project, _S3_FULL))
     s3 = _client("s3", moto_endpoint)
 
     _ok(pocket_rs, root, "s3")
-    assert _py(pocket_rs, root, _PY_S3_STATUS).stdout.strip() == "COMPLETED"
+    assert _s3_status(pocket_rs, root) == "COMPLETED"
     settings = _s3_settings(s3, _bucket(project))
     assert settings["versioning"] == "Enabled"
     assert settings["cors"][0]["AllowedOrigins"] == ["https://*.cloudfront.net"]
@@ -190,12 +193,12 @@ def test_bucket_created_by_rust_is_completed_for_python(
 
     # 設定を外す: CORS と lifecycle は消え、versioning は Suspended になる
     (root / "pocket.toml").write_text(_toml(project, _S3_PLAIN))
-    assert _py(pocket_rs, root, _PY_S3_STATUS).stdout.strip() == "REQUIRE_UPDATE"
+    assert _s3_status(pocket_rs, root) == "REQUIRE_UPDATE"
     result = _ok(pocket_rs, root, "s3")
     assert "CORS 設定を削除しました" in result.stderr
     assert "Versioning を Suspended にしました" in result.stderr
     assert "Lifecycle 設定を削除しました" in result.stderr
-    assert _py(pocket_rs, root, _PY_S3_STATUS).stdout.strip() == "COMPLETED"
+    assert _s3_status(pocket_rs, root) == "COMPLETED"
     settings = _s3_settings(s3, _bucket(project))
     assert (settings["cors"], settings["lifecycle"]) == (None, None)
     assert settings["versioning"] == "Suspended"
@@ -213,7 +216,7 @@ def test_bucket_created_by_python_is_left_alone_by_rust(
     root = _project(tmp_path, _toml(project, _S3_FULL))
     s3 = _client("s3", moto_endpoint)
 
-    _py(pocket_rs, root, _PY_S3_CREATE)
+    _create_python_bucket(s3, _bucket(project))
     before = _s3_settings(s3, _bucket(project))
     result = _ok(pocket_rs, root, "s3")
     assert "しました" not in result.stderr, result.stderr
@@ -308,7 +311,7 @@ def _place_cloudfront_stack(pocket_rs, root: Path, moto_endpoint, project: str) 
     """
     _ok(pocket_rs, root, "s3")
     distribution_id = _distribution(moto_endpoint, _bucket(project))
-    name = _py(pocket_rs, root, _PY_CLOUDFRONT, "web", "stack-name").stdout.strip()
+    name = f"prod-{project}-web-cloudfront"
     template = _ok(pocket_rs, root, "cloudfront-template", "--cloudfront", "web").stdout
     _client("cloudformation", moto_endpoint).create_stack(
         StackName=name,
@@ -337,6 +340,19 @@ def _policy(s3, bucket: str) -> dict | None:
         return None
 
 
+def _own_statement(project: str, bucket: str, distribution_id: str) -> dict:
+    """cloudfront.web が bucket policy に書く statement"""
+    arn = f"arn:aws:cloudfront::123456789012:distribution/{distribution_id}"
+    return {
+        "Sid": f"AllowCloudFrontReadOnlyProd{project}Web",
+        "Effect": "Allow",
+        "Principal": {"Service": "cloudfront.amazonaws.com"},
+        "Action": "s3:GetObject",
+        "Resource": f"arn:aws:s3:::{bucket}/*",
+        "Condition": {"StringEquals": {"AWS:SourceArn": arn}},
+    }
+
+
 _OTHER_STATEMENT = {
     "Sid": "Other",
     "Effect": "Allow",
@@ -346,9 +362,7 @@ _OTHER_STATEMENT = {
 }
 
 
-def test_bucket_policy_written_by_rust_satisfies_python(
-    tmp_path, pocket_rs, moto_endpoint
-):
+def test_bucket_policy_is_written_and_removed(tmp_path, pocket_rs, moto_endpoint):
     project = "cfpol"
     root = _project(tmp_path, _toml(project, _CLOUDFRONT))
     s3 = _client("s3", moto_endpoint)
@@ -367,12 +381,7 @@ def test_bucket_policy_written_by_rust_satisfies_python(
     assert policy is not None
     assert policy["Statement"][0] == other
     own = policy["Statement"][1]
-    assert own["Resource"] == f"arn:aws:s3:::{bucket}/*"
-    assert own["Condition"]["StringEquals"]["AWS:SourceArn"].endswith(
-        f":distribution/{distribution_id}"
-    )
-    check = _py(pocket_rs, root, _PY_CLOUDFRONT, "web", "policy-require-update")
-    assert json.loads(check.stdout) is False
+    assert own == _own_statement("Cfpol", bucket, distribution_id)
 
     # 2 回目は書かない
     result = _ok(pocket_rs, root, "cloudfront-post", "--cloudfront", "web")
@@ -400,9 +409,13 @@ def test_bucket_policy_written_by_python_is_kept_by_rust(
     root = _project(tmp_path, _toml(project, _CLOUDFRONT))
     s3 = _client("s3", moto_endpoint)
     bucket = _bucket(project)
-    _place_cloudfront_stack(pocket_rs, root, moto_endpoint, project)
+    distribution_id = _place_cloudfront_stack(pocket_rs, root, moto_endpoint, project)
 
-    _py(pocket_rs, root, _PY_CLOUDFRONT, "web", "ensure-policy")
+    own = _own_statement("Cfpolpy", bucket, distribution_id)
+    s3.put_bucket_policy(
+        Bucket=bucket,
+        Policy=json.dumps({"Version": "2012-10-17", "Statement": [own]}),
+    )
     before = s3.get_bucket_policy(Bucket=bucket)["Policy"]
     result = _ok(pocket_rs, root, "cloudfront-post", "--cloudfront", "web")
     assert "Bucket policy is already configured properly." in result.stderr
@@ -466,7 +479,7 @@ def _invalidations(moto_endpoint, distribution_id: str) -> list[list[str]]:
     return paths
 
 
-def test_upload_by_rust_is_skipped_by_python(tmp_path, pocket_rs, moto_endpoint):
+def test_upload_writes_headers_and_skips_unchanged(tmp_path, pocket_rs, moto_endpoint):
     project = "cfup"
     root = _project(tmp_path, _toml(project, _CLOUDFRONT))
     s3 = _client("s3", moto_endpoint)
@@ -501,15 +514,37 @@ def test_upload_by_rust_is_skipped_by_python(tmp_path, pocket_rs, moto_endpoint)
     ]
     assert "CloudFront キャッシュ無効化をリクエストしました" in result.stderr
 
-    # Python 版は全件を skip する (ETag = MD5 が一致)
-    upload = _py(pocket_rs, root, _PY_CLOUDFRONT, "web", "upload")
-    assert upload.stderr.count("0 ファイルをアップロードしました") == 3, upload.stderr
-    assert len(_invalidations(moto_endpoint, distribution_id)) == 1
+    # ETag は内容の MD5 (Python 版 CLI も Rust も、一致すれば skip する)
+    for key, path in (("spa/index.html", "dist/index.html"), ("assets/a.css", None)):
+        content = (root / (path or f"build/{key}")).read_bytes()
+        md5 = hashlib.md5(content, usedforsecurity=False).hexdigest()
+        assert objects[key]["ETag"] == f'"{md5}"'
 
-    # Rust も 2 回目は何も上げず、invalidation も出さない
+    # 2 回目は何も上げず、invalidation も出さない
     result = _ok(pocket_rs, root, "upload", "--cloudfront", "web", "--skip-build")
     assert result.stderr.count("0 ファイルをアップロードしました") == 3, result.stderr
     assert len(_invalidations(moto_endpoint, distribution_id)) == 1
+
+
+def _upload_like_python(s3, bucket: str, root: Path) -> None:
+    """Python 版 CLI の upload と同じ header・checksum で object を置く"""
+    immutable = "public, max-age=3600, immutable"
+    for key, path, content_type, cache_control in (
+        ("spa/index.html", "dist/index.html", "text/html", "no-cache, no-store"),
+        ("spa/js/app.js", "dist/js/app.js", "text/javascript", "max-age=31536000"),
+        ("assets/a.css", "build/assets/a.css", "text/css", immutable),
+        ("assets/img/b.png", "build/assets/img/b.png", "image/png", immutable),
+        ("assetsx/x.txt", "build/assetsx/x.txt", "text/plain", None),
+    ):
+        headers = {"CacheControl": cache_control} if cache_control else {}
+        s3.put_object(
+            Bucket=bucket,
+            Key=key,
+            Body=(root / path).read_bytes(),
+            ContentType=content_type,
+            ChecksumAlgorithm="CRC32",
+            **headers,
+        )
 
 
 def test_upload_by_python_is_skipped_by_rust_and_stale_is_handled(
@@ -523,7 +558,7 @@ def test_upload_by_python_is_skipped_by_rust_and_stale_is_handled(
     _site(root)
     subprocess.run(["sh", "build.sh"], cwd=root, check=True)  # noqa: S603, S607
 
-    _py(pocket_rs, root, _PY_CLOUDFRONT, "web", "upload")
+    _upload_like_python(s3, bucket, root)
     before = len(_invalidations(moto_endpoint, distribution_id))
     result = _ok(pocket_rs, root, "upload", "--cloudfront", "web", "--skip-build")
     assert result.stderr.count("0 ファイルをアップロードしました") == 3, result.stderr
@@ -590,6 +625,12 @@ def test_managed_assets_follow_stage_directory(tmp_path, pocket_rs, moto_endpoin
     _ok(pocket_rs, root, "managed-assets", "--cloudfront", "web")
     assert sorted(_objects(s3, bucket, "pocket_managed/")) == ["pocket_managed/b.woff2"]
 
-    # Python 版が上げた結果と同じ
-    _py(pocket_rs, root, _PY_CLOUDFRONT, "web", "managed-assets")
+    # Python 版 CLI が上げた object はそのまま残る (2 回目も同じ結果)
+    s3.put_object(
+        Bucket=bucket,
+        Key="pocket_managed/b.woff2",
+        Body=b"prod",
+        ContentType="font/woff2",
+    )
+    _ok(pocket_rs, root, "managed-assets", "--cloudfront", "web")
     assert sorted(_objects(s3, bucket, "pocket_managed/")) == ["pocket_managed/b.woff2"]

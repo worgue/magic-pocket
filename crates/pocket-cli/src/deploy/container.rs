@@ -1,4 +1,4 @@
-//! container の deploy の手順 (Python 版 `pocket_cli/resources/container.py` の
+//! container の deploy の手順 (Python 版 `resources/container.py` の
 //! deploy_init / create / update)。
 //!
 //! AWS の呼び出しは [`ContainerAws`] / [`LambdaApi`] / [`SecretStore`] の裏に置き、手順の

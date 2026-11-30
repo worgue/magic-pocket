@@ -1,6 +1,6 @@
 //! build context (= pocket.toml のディレクトリ) のファイル列挙と permission 検査。
 //!
-//! Python 版 `pocket_cli/resources/aws/builders/dockerignore.py` と `context_check.py`
+//! Python 版 `resources/aws/builders/dockerignore.py` と `context_check.py`
 //! の移植。列挙は `.dockerignore` (無ければ既定の除外) を gitignore 風に当てる。
 //! CodeBuild backend の source zip と、docker / depot backend の other-read 検査が使う。
 

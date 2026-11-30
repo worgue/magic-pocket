@@ -6,11 +6,10 @@ runtime package (`magic-pocket`) 側から pocket.toml なしで呼べるよう�
 
 外部 provisioner が backend 作成時に接続 URL を stored user secret へ焼く用途で
 使う (SSM への保存自体は呼び出し側の責務。正準名は :func:`pocket.naming.
-stored_user_secret_name` で導出できる)。CLI の `pocket_cli.resources.neon` は本
-モジュールの re-export であり、実装はここに一本化されている。
+stored_user_secret_name` で導出できる)。CLI は同じ手順を Rust で持つ
+(`crates/pocket-cli/src/resource/neon.rs`)。
 
-HTTP は stdlib `urllib` で実装し、runtime package に新規依存を足さない
-(requests は magic-pocket-cli 側の依存のまま)。
+HTTP は stdlib `urllib` で実装し、runtime package に新規依存を足さない。
 """
 
 from __future__ import annotations

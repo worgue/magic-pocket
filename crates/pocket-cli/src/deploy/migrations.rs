@@ -1,4 +1,4 @@
-//! リリースまたぎの移行の掃除 (Python 版 `pocket_cli/migrations.py` の cleanup)。
+//! リリースまたぎの移行の掃除 (Python 版 `migrations.py` の cleanup)。
 //!
 //! 0.29.0 で container の設定が単数から複数になり、stack 名・ECR repository 名・
 //! managed secret の置き場所が変わった。旧配置の値の引き継ぎは secret の用意

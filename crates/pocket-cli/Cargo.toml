@@ -2,7 +2,7 @@
 name = "magic-pocket-cli-rs"
 version = "0.49.1"
 edition = "2021"
-description = "magic-pocket の Rust 版 CLI (static 系・settings・context・version・build・status・deploy・promote・destroy)"
+description = "magic-pocket の CLI"
 publish = false
 
 # bin 名は `pocket` (crate 名と directory は magic-pocket-cli-rs / crates/pocket-cli のまま)
@@ -57,7 +57,7 @@ aws-sdk-sts = { version = "1", default-features = false, features = ["default-ht
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 # source zip の一時置き場
 tempfile = "3"
-# CloudFormation template の描画 (Python 版と同じ Jinja2 の template を使う)。
+# CloudFormation template (Jinja2 の記法) の描画。
 # preserve_order: dict の反復順を Python (挿入順) に合わせる
 minijinja = { version = "3.1.0", features = ["preserve_order", "serde"] }
 # template が使う Python のメソッド (`.items()` / `.values()` / `.get()`)

@@ -1,5 +1,4 @@
 import pytest
-from pocket_cli.cli.deploy_cli import get_resources
 
 from pocket.context import ContainerContext, Context, SecretsContext
 from pocket.general_context import GeneralContext
@@ -122,15 +121,6 @@ def test_api_key_in_environment_is_not_loaded(use_toml, monkeypatch):
     use_toml("tests/data/toml/db_command_provisioning.toml")
     context = Context.from_toml(stage="dev")
     assert "should-not-be-loaded" not in context.model_dump_json()
-
-
-def test_get_resources_excludes_provider_databases(use_toml):
-    """Neon / TiDB は deploy のリソースに乗らない (API key 不要)。"""
-    use_toml("tests/data/toml/db_command_provisioning.toml")
-    context = Context.from_toml(stage="dev")
-    assert context.neon and context.tidb
-    names = {type(r).__name__ for r in get_resources(context)}
-    assert not names & {"Neon", "TiDb"}
 
 
 def _build_awscontainer_context(

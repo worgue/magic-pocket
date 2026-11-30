@@ -243,8 +243,6 @@ pocket permissions list --stage=prod
 pocket permissions list --stage=prod --format=json
 ```
 
-Rust 版 `pocket permissions list`（`roles` / `role-names` も同様）も同じ出力です（[pocket permissions](../guide/cli.md#pocket-rs-permissions)）。
-
 出力に含まれる Action は、本ページ上部の「コア権限」「オプション権限」テーブルと同じ粒度
 （`cloudformation:*` `s3:*` などのワイルドカード中心）で、`pocket.toml` 内の `[cloudfront]`
 `[rds]` `[ses]` 等の有無や `secrets.store` / `build.backend` の値に応じて自動的に増減します。
@@ -293,14 +291,15 @@ baseline = set(groups["core"]) | set(
 
 この「二層ずれ」を防ぐため、`tests/test_permissions_sync.py` が以下を CI で検証します:
 
-1. **boto3 静的解析** — `pocket/` と `pocket_cli/` の `boto3.client("X")` と
-   そのメソッド呼び出しを AST 抽出し、対応する IAM Action が action group の
+1. **CLI の aws-sdk 呼び出しの走査** — `crates/pocket-cli/src` の `.send()` /
+   `.into_paginator()` から operation を取り出し、runtime（`pocket/`）の boto3 の呼び出し
+   （AST 抽出）と合わせて、対応する IAM Action が action group の
    いずれかに宣言されていることを確認（新しい service prefix の取りこぼしも検知）。
 2. **CFn テンプレート解析** — CloudFormation テンプレートの全 `Type: AWS::*` を
    抽出し、リソース型ごとに必要な deploy Action が宣言されていることを確認。
    **未知のリソース型が現れるとテストが fail** し、権限の検討を強制します。
 
-deploy コードに新しい boto3 呼び出し / CFn リソース型を追加してこのテストが
+deploy コードに新しい API 呼び出し / CFn リソース型を追加してこのテストが
 fail した場合は、次の順で対応してください:
 
 1. その操作にデプロイ用ロールの権限が必要か判断する

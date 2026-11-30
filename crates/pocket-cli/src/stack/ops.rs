@@ -122,7 +122,7 @@ pub fn deployed_template_hash(description: Option<&StackDescription>) -> Option<
 }
 
 /// deploy 済みの template が `stack` と同じか (Python 版 `yaml_synced`)。
-/// タグが無い stack (`pocket migrate` 前) は案内を出して false
+/// タグが無い stack (Python 版 CLI の `pocket migrate` 前) は案内を出して false
 pub fn template_synced(
     description: Option<&StackDescription>,
     stack: &StackTemplate,
@@ -131,7 +131,8 @@ pub fn template_synced(
         if cfn_status(description)? != ResourceStatus::NoExist {
             println!(
                 "pocket:template_hash タグがありません: {}\n\
-                 pocket migrate --stage=<stage> を実行してください。",
+                 先に magic-pocket-cli 0.49.0 の pocket migrate --stage=<stage> を実行してください \
+                 (https://worgue.github.io/magic-pocket/guide/cli/#migrate-from-python-cli)。",
                 stack.name
             );
         }

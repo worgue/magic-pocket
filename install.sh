@@ -1,5 +1,5 @@
 #!/bin/sh
-# Rust 版 CLI `pocket` を GitHub Release から入れる。Python は要らない。
+# CLI `pocket` を GitHub Release から入れる。Python は要らない。
 #
 #   sh install.sh X.Y.Z
 #   curl -fsSL https://github.com/worgue/magic-pocket/raw/main/install.sh | sh -s -- X.Y.Z

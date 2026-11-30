@@ -1,4 +1,4 @@
-//! `pocket django …` (Python 版 `pocket_cli/django_cli.py`)。ここは `init` / `manage` /
+//! `pocket django …` (Python 版 `django_cli.py`)。ここは `init` / `manage` /
 //! `resetdb`、deploy 系 (`deploy` / `promote` / `deploystatic` / `storage upload`) は
 //! [`deploy`]、storage の解決は [`storage`] にある。
 //!
@@ -50,19 +50,11 @@ const SUCCESS_SENTINEL: &str = "POCKET_MANAGE_HANDLER_SUCCESS";
 /// ログを待つ既定の秒数 (Python の `show_logs` の `timeout_seconds`)
 const DEFAULT_TIMEOUT_SECONDS: u64 = 120;
 
-/// `django init` が書くファイルの template (Python 版と同じファイル)
-const POCKET_TOML_TEMPLATE: &str = include_str!(
-    "../../../../packages/magic-pocket-cli/pocket_cli/templates/init/pocket_simple.toml"
-);
-const DOCKERFILE_TEMPLATE: &str = include_str!(
-    "../../../../packages/magic-pocket-cli/pocket_cli/templates/init/pocket.Dockerfile"
-);
-const SETTINGS_TEMPLATE: &str = include_str!(
-    "../../../../packages/magic-pocket-cli/pocket_cli/templates/init/django-settings.py"
-);
-const DOTENV_TEMPLATE: &str = include_str!(
-    "../../../../packages/magic-pocket-cli/pocket_cli/templates/init/django-dotenv.env"
-);
+/// `django init` が書くファイルの template
+const POCKET_TOML_TEMPLATE: &str = include_str!("../../templates/init/pocket_simple.toml");
+const DOCKERFILE_TEMPLATE: &str = include_str!("../../templates/init/pocket.Dockerfile");
+const SETTINGS_TEMPLATE: &str = include_str!("../../templates/init/django-settings.py");
+const DOTENV_TEMPLATE: &str = include_str!("../../templates/init/django-dotenv.env");
 
 #[derive(Subcommand)]
 pub enum StorageCommand {

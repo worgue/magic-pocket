@@ -2,8 +2,8 @@
 
 部品の入口は非表示の `pocket deploy-parts` (通しの deploy は moto で作れない
 stack で止まるため、部品ごとに通す)。
-Rust が書いたものを Python 版の実装で読み、Python 版が書いたものを Rust が壊さないことを
-見る。
+Rust が書いたものを AWS の API で読み、Python 版 CLI (0.49 まで) が作ったものと
+同じ状態をテスト側で置いて、Rust が作り直さない・壊さないことを見る。
 
 moto で通せない範囲:
 
@@ -35,47 +35,17 @@ needs_ec2 = pytest.mark.skipif(
     reason="EC2 抜きでビルドした pocket では RDS の security group を扱えない",
 )
 
-_PY_EFS = """
-import sys
-from pocket.context import Context
-from pocket_cli.resources.aws.efs import Efs
-ctx = Context.from_toml(stage=sys.argv[1])
-context = ctx.container["main"].vpc.efs
-if sys.argv[2] == "create":
-    Efs(context).ensure_exists()
-print(Efs(context).status)
-"""
 
-_PY_RDS = """
-import json, sys
+# runtime の実装で RDS の static の認証情報を読む
+_PY_CREDENTIALS = """
+import json
+from pocket import secret_store
 from pocket.context import Context
-from pocket_cli.resources.rds import Rds
-from pocket_cli.resources.vpc import Vpc
-ctx = Context.from_toml(stage=sys.argv[1])
-rds = Rds(ctx.rds)
-if sys.argv[2] == "create":
-    Vpc(ctx.rds.vpc).create()
-    rds.create()
-    rds.clear_cache()
-elif sys.argv[2] == "credentials":
-    print(rds._read_credential_from_store(ctx.rds.secret_store))
-    sys.exit(0)
-print(rds.status)
-"""
-
-_PY_BACKUP = """
-import json, sys
-import boto3
-from pocket.context import Context
-from pocket_cli.resources.backup import Backup, _plan_matches
-ctx = Context.from_toml(stage=sys.argv[1])
-backup = Backup(ctx.backup, dsql_context=ctx.dsql, rds_context=ctx.rds)
-result = {}
-for plan in ctx.backup.plans:
-    plan_id = backup._find_plan_id(plan.plan_name)
-    current = backup._backup.get_backup_plan(BackupPlanId=plan_id)["BackupPlan"]
-    result[plan.plan_name] = _plan_matches(current, backup._plan_document(plan))
-print(json.dumps(result))
+rds = Context.from_toml(stage="prod").rds
+value = secret_store.read_stored_value(
+    rds.credentials_secret_name, rds.secret_store, rds.region
+)
+print(json.dumps(value))
 """
 
 
@@ -128,18 +98,6 @@ def _ok(pocket_rs, root: Path, part: str):
     return result
 
 
-def _py(pocket_rs, root: Path, script: str, *args: str) -> str:
-    result = subprocess.run(  # noqa: S603 sys.executable + 固定スクリプト
-        [sys.executable, "-c", script, "prod", *args],
-        cwd=root,
-        env=_env(pocket_rs),
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stderr
-    return result.stdout.strip().splitlines()[-1]
-
-
 # ---- EFS ----
 
 
@@ -155,16 +113,13 @@ def _file_systems(efs) -> list[dict]:
     return efs.describe_file_systems()["FileSystems"]
 
 
-def test_efs_created_by_rust_is_completed_for_python(
-    tmp_path, pocket_rs, moto_endpoint
-):
+def test_efs_is_created_once(tmp_path, pocket_rs, moto_endpoint):
     project = "efsrs"
     root = _project(tmp_path, _efs_toml(project))
     efs = _client("efs", moto_endpoint)
 
     result = _ok(pocket_rs, root, "vpc-init")
     assert "Created EFS: fs-" in result.stdout
-    assert _py(pocket_rs, root, _PY_EFS, "status") == "COMPLETED"
     created = [fs for fs in _file_systems(efs) if fs["Name"].startswith(project)]
     assert len(created) == 1
     assert created[0]["Encrypted"] is True
@@ -189,7 +144,20 @@ def test_efs_created_by_python_is_left_alone_by_rust(
     root = _project(tmp_path, _efs_toml(project))
     efs = _client("efs", moto_endpoint)
 
-    assert _py(pocket_rs, root, _PY_EFS, "create") == "COMPLETED"
+    # Python 版 CLI が作る EFS
+    created = efs.create_file_system(
+        CreationToken=project,
+        Encrypted=True,
+        Backup=True,
+        Tags=[{"Key": "Name", "Value": f"{project}-pocket"}],
+    )
+    efs.put_lifecycle_configuration(
+        FileSystemId=created["FileSystemId"],
+        LifecyclePolicies=[
+            {"TransitionToIA": "AFTER_30_DAYS"},
+            {"TransitionToPrimaryStorageClass": "AFTER_1_ACCESS"},
+        ],
+    )
     before = [fs for fs in _file_systems(efs) if fs["Name"].startswith(project)]
     result = _ok(pocket_rs, root, "vpc-init")
     assert "Created EFS" not in result.stdout
@@ -266,9 +234,33 @@ def test_backup_vault_role_and_plan_are_created(tmp_path, pocket_rs, moto_endpoi
         v["BackupVaultName"] for v in backup.list_backup_vaults()["BackupVaultList"]
     ]
     assert "prod-bkrs-pocket-backup" in vaults
-    # Rust が作った plan を、Python 版は宣言どおりと判定する
-    matches = json.loads(_py(pocket_rs, root, _PY_BACKUP))
-    assert matches == {"prod-bkrs-pocket-backup-rds": True}
+    (listed,) = backup.list_backup_plans()["BackupPlansList"]
+    plan = backup.get_backup_plan(BackupPlanId=listed["BackupPlanId"])["BackupPlan"]
+    assert plan["BackupPlanName"] == "prod-bkrs-pocket-backup-rds"
+    common = {
+        "TargetBackupVaultName": "prod-bkrs-pocket-backup",
+        "ScheduleExpressionTimezone": "Asia/Tokyo",
+    }
+    expected = [
+        {
+            **common,
+            "RuleName": "weekly",
+            "ScheduleExpression": "cron(0 2 ? * 7 *)",
+            "Lifecycle": {"DeleteAfterDays": 180},
+        },
+        {
+            **common,
+            "RuleName": "monthly",
+            "ScheduleExpression": "cron(0 2 1 * ? *)",
+            "Lifecycle": {"DeleteAfterDays": 730},
+        },
+    ]
+    # AWS が補完する項目 (RuleId 等) は比べない
+    rules = [
+        {key: rule.get(key) for key in want}
+        for rule, want in zip(plan["Rules"], expected, strict=True)
+    ]
+    assert rules == expected
 
     # plan が在る状態でもう一度: vault も plan も作り直さない
     result = _part(pocket_rs, root, "backup-post")
@@ -304,10 +296,88 @@ def _cluster(moto_endpoint, project: str) -> dict | None:
     return found["DBClusters"][0]
 
 
+def _rds_status(pocket_rs, root: Path) -> str:
+    result = subprocess.run(  # noqa: S603 shell=False + 制御された引数
+        [str(pocket_rs.binary), "resource", "rds", "status", "--stage", "prod"],
+        cwd=root,
+        env=_env(pocket_rs),
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    (line,) = [x for x in result.stderr.splitlines() if x.startswith("Status: ")]
+    return line.removeprefix("Status: ")
+
+
+def _credentials(pocket_rs, root: Path) -> dict | None:
+    """static の認証情報を runtime の実装で読む (無ければ None)"""
+    result = subprocess.run(  # noqa: S603 sys.executable + 固定スクリプト
+        [sys.executable, "-c", _PY_CREDENTIALS],
+        cwd=root,
+        env=_env(pocket_rs),
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    value = json.loads(result.stdout.strip().splitlines()[-1])
+    return value and json.loads(value)
+
+
+def _name_tag(resource: dict) -> str:
+    return next(t["Value"] for t in resource["Tags"] if t["Key"] == "Name")
+
+
+def _place_python_rds(moto_endpoint, project: str) -> None:
+    """Python 版 CLI が作る RDS (`[rds]` の既定) を、同じ引数の API 呼び出しで置く"""
+    name = f"prod-{project}-pocket-aurora"
+    rds = _client("rds", moto_endpoint)
+    ec2 = _client("ec2", moto_endpoint)
+    vpc_name = [{"Name": "tag:Name", "Values": [f"{project}-pocket"]}]
+    (vpc,) = ec2.describe_vpcs(Filters=vpc_name)["Vpcs"]
+    subnets = ec2.describe_subnets(
+        Filters=[{"Name": "vpc-id", "Values": [vpc["VpcId"]]}]
+    )["Subnets"]
+    rds.create_db_subnet_group(
+        DBSubnetGroupName=name,
+        DBSubnetGroupDescription=f"Aurora subnet group for {name}",
+        SubnetIds=[s["SubnetId"] for s in subnets if "-private-" in _name_tag(s)],
+        Tags=[{"Key": "Name", "Value": name}],
+    )
+    group = ec2.create_security_group(
+        GroupName=f"{name}-rds",
+        Description=f"RDS Aurora security group for {name}",
+        VpcId=vpc["VpcId"],
+        TagSpecifications=[
+            {
+                "ResourceType": "security-group",
+                "Tags": [{"Key": "Name", "Value": f"{name}-rds"}],
+            }
+        ],
+    )
+    rds.create_db_cluster(
+        DBClusterIdentifier=name,
+        Engine="aurora-postgresql",
+        EngineMode="provisioned",
+        DatabaseName=f"prod_{project}",
+        MasterUsername="postgres",
+        DBSubnetGroupName=name,
+        VpcSecurityGroupIds=[group["GroupId"]],
+        ServerlessV2ScalingConfiguration={"MinCapacity": 0.5, "MaxCapacity": 2.0},
+        BackupRetentionPeriod=35,
+        Tags=[{"Key": "Name", "Value": name}],
+        ManageMasterUserPassword=True,
+    )
+    rds.create_db_instance(
+        DBInstanceIdentifier=f"{name}-1",
+        DBClusterIdentifier=name,
+        DBInstanceClass="db.serverless",
+        Engine="aurora-postgresql",
+        Tags=[{"Key": "Name", "Value": f"{name}-1"}],
+    )
+
+
 @needs_ec2
-def test_rds_created_by_rust_is_completed_for_python(
-    tmp_path, pocket_rs, moto_endpoint
-):
+def test_rds_create_update_and_delete(tmp_path, pocket_rs, moto_endpoint):
     project = "rdsrs"
     toml = _RDS.format(project=project, rds="min_capacity = 1\nmax_capacity = 4")
     root = _project(tmp_path, _toml(project, toml))
@@ -316,7 +386,7 @@ def test_rds_created_by_rust_is_completed_for_python(
     _ok(pocket_rs, root, "vpc-create")
     result = _ok(pocket_rs, root, "rds-create")
     assert "Aurora cluster is now available." in result.stderr
-    assert _py(pocket_rs, root, _PY_RDS, "status") == "COMPLETED"
+    assert _rds_status(pocket_rs, root) == "COMPLETED"
     cluster = _cluster(moto_endpoint, project)
     assert cluster is not None
     assert cluster["ServerlessV2ScalingConfiguration"] == {
@@ -336,10 +406,10 @@ def test_rds_created_by_rust_is_completed_for_python(
         rds="min_capacity = 1\nmax_capacity = 8\nbackup = { retention_days = 14 }",
     )
     (root / "pocket.toml").write_text(_toml(project, changed))
-    assert _py(pocket_rs, root, _PY_RDS, "status") == "REQUIRE_UPDATE"
+    assert _rds_status(pocket_rs, root) == "REQUIRE_UPDATE"
     result = _ok(pocket_rs, root, "rds-update")
     assert result.stderr.count("RDS cluster configuration updated.") == 1
-    assert _py(pocket_rs, root, _PY_RDS, "status") == "COMPLETED"
+    assert _rds_status(pocket_rs, root) == "COMPLETED"
     result = _ok(pocket_rs, root, "rds-update")
     assert "Updating RDS cluster configuration" not in result.stderr
 
@@ -354,7 +424,7 @@ def test_rds_created_by_rust_is_completed_for_python(
 
 @needs_ec2
 @pytest.mark.parametrize("store", ["sm", "ssm"])
-def test_rds_static_credentials_are_readable_by_python(
+def test_rds_static_credentials_are_readable_by_runtime(
     tmp_path, pocket_rs, moto_endpoint, store
 ):
     project = f"rdsst{store}"
@@ -364,8 +434,9 @@ def test_rds_static_credentials_are_readable_by_python(
 
     _ok(pocket_rs, root, "vpc-create")
     _ok(pocket_rs, root, "rds-create")
-    assert _py(pocket_rs, root, _PY_RDS, "status") == "COMPLETED"
-    credentials = json.loads(_py(pocket_rs, root, _PY_RDS, "credentials"))
+    assert _rds_status(pocket_rs, root) == "COMPLETED"
+    credentials = _credentials(pocket_rs, root)
+    assert credentials is not None
     assert credentials["username"] == "postgres"
     assert len(credentials["password"]) == 32
     assert credentials["engine"] == "postgres"
@@ -377,7 +448,7 @@ def test_rds_static_credentials_are_readable_by_python(
 
     # 削除で認証情報も消える
     _ok(pocket_rs, root, "rds-delete")
-    assert _py(pocket_rs, root, _PY_RDS, "credentials") == "None"
+    assert _credentials(pocket_rs, root) is None
 
 
 @needs_ec2
@@ -387,7 +458,9 @@ def test_rds_created_by_python_is_left_alone_by_rust(
     project = "rdspy"
     root = _project(tmp_path, _toml(project, _RDS.format(project=project, rds="")))
 
-    assert _py(pocket_rs, root, _PY_RDS, "create") == "COMPLETED"
+    _ok(pocket_rs, root, "vpc-create")
+    _place_python_rds(moto_endpoint, project)
+    assert _rds_status(pocket_rs, root) == "COMPLETED"
     before = _cluster(moto_endpoint, project)
     result = _ok(pocket_rs, root, "rds-update")
     assert "Updating RDS cluster configuration" not in result.stderr

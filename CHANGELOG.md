@@ -6,6 +6,15 @@
 
 ## [Unreleased]
 
+### Removed
+- **破壊的変更**: Python 版 CLI（PyPI の `magic-pocket-cli`）を廃止しました。CLI は Python の要らない単一の
+  バイナリだけになります（`install.sh` で入れます）。コマンド名・stack 名・リソース名・state は同じなので、
+  デプロイ済みのステージにそのまま使えます。`magic-pocket-cli` の新しい版は、移行の案内を出して
+  終了コード 2 で止まるだけです。runtime の `magic-pocket` は変わりません。
+  [Python 版 CLI からの移行](https://worgue.github.io/magic-pocket/guide/cli/#migrate-from-python-cli)
+- **破壊的変更**: `pocket migrate` と `pocket resource … yaml-diff` が無くなりました。0.49.0 より前の版から
+  上げる場合は、先に `magic-pocket-cli` 0.49.0 の `pocket migrate` を全ステージで実行してください。
+
 ### Changed
 - **破壊的変更**: Rust 版 CLI のコマンド名を `pocket-rs` から `pocket` に変えました。`install.sh` が入れる
   名前・GitHub Release の asset 名（`pocket-<target>.tar.gz`）・`--version` の表示も `pocket` です。

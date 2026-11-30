@@ -1,5 +1,5 @@
 //! `pocket django deploy` / `promote` / `deploystatic` / `storage upload` (Python 版
-//! `pocket_cli/django_cli.py`)。
+//! `django_cli.py`)。
 //!
 //! collectstatic だけは project の Python で実行する (Python 版も subprocess)。storage の
 //! 解決 ([`super::storage`]) と S3 への upload ([`crate::deploy::upload::sync_dir`]) は Rust で

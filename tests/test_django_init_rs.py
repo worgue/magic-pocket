@@ -1,24 +1,27 @@
-"""`pocket django init` が Python 版 `pocket django init` と同じファイルを書くか。
+"""`pocket django init` が書くファイルの内容と、上書きの確認。
 
-SECRET_KEY は乱数なので行ごと伏せて比べる (Rust 側は形だけ確かめる)。
-django-environ の有無は、Python 版は pocket 自身の Python で、Rust 版は project の
-Python (PATH の `uv`) に聞くので、Python 版は find_spec を、Rust 版は PATH の `uv` を
-差し替えて揃える。
+期待する内容は `tests/data/django_init_files.json` (雛形から最初に生成したときの
+固定値)。`crates/pocket-cli/templates/init/` を意図して変えたら、この JSON も直す。
+SECRET_KEY は乱数なので行ごと伏せて比べる (形だけ確かめる)。
+django-environ の有無は project の Python (PATH の `uv`) に聞くので、PATH の `uv` を
+差し替える。
 """
 
 from __future__ import annotations
 
-import importlib.util
+import json
 import os
 import re
 import subprocess
 from pathlib import Path
 
 import pytest
-from click.testing import CliRunner
-from pocket_cli import django_cli
 
 FILES = ["pocket.toml", "pocket.Dockerfile", "myproj/settings.py", ".env"]
+GENERATED = json.loads(
+    (Path(__file__).parent / "data/django_init_files.json").read_text(encoding="utf-8")
+)
+GENERATE, EXISTING = "generate", "existing"
 SECRET_KEY_LINE = re.compile(r"^SECRET_KEY=(.*)$", re.MULTILINE)
 SECRET_KEY_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*(-_=+)"
 
@@ -40,21 +43,6 @@ def _snapshot(project: Path) -> dict[str, str | None]:
         path = project / name
         result[name] = path.read_bytes().decode() if path.exists() else None
     return result
-
-
-def _run_python(project: Path, answers: str, environ: bool, monkeypatch) -> None:
-    real_find_spec = importlib.util.find_spec
-
-    def find_spec(name, *args, **kwargs):
-        if name == "environ":
-            return object() if environ else None
-        return real_find_spec(name, *args, **kwargs)
-
-    monkeypatch.setattr(django_cli.importlib.util, "find_spec", find_spec)
-    monkeypatch.setattr(django_cli, "get_random_secret_key", lambda: "x" * 50)
-    monkeypatch.chdir(project)
-    result = CliRunner().invoke(django_cli.django, ["init"], input=answers)
-    assert result.exit_code == 0, result.output
 
 
 def _run_rust(
@@ -84,39 +72,61 @@ def _mask_secret_key(files: dict[str, str | None]) -> dict[str, str | None]:
     return {**files, ".env": SECRET_KEY_LINE.sub("SECRET_KEY=<masked>", dotenv)}
 
 
+def _expected(
+    written: dict[str, str | None], dotenv: str | None
+) -> dict[str, str | None]:
+    existing = {**dict.fromkeys(FILES[:3], "KEEP\n"), ".env": dotenv}
+    return {
+        name: GENERATED[name]
+        if how == GENERATE
+        else (existing[name] if how == EXISTING else None)
+        for name, how in written.items()
+    }
+
+
 @pytest.mark.parametrize(
-    ("dotenv", "answers", "environ", "existing"),
+    ("dotenv", "answers", "environ", "existing", "written"),
     [
         # .env が無い: 内容を見ずに作る
-        (None, "n\ny\n", True, False),
+        (None, "n\ny\n", True, False, (GENERATE, GENERATE, GENERATE, GENERATE)),
         # .env が無い: 内容を見て作らない
-        (None, "y\nn\n", True, False),
+        (None, "y\nn\n", True, False, (GENERATE, GENERATE, GENERATE, None)),
         # .env がある: 上書きする (消す内容も表示する)
-        ("OLD=1\n", "n\ny\ny\ny\n", True, False),
+        (
+            "OLD=1\n",
+            "n\ny\ny\ny\n",
+            True,
+            False,
+            (GENERATE, GENERATE, GENERATE, GENERATE),
+        ),
         # .env がある: 上書きしない
-        ("OLD=1\n", "n\ny\nn\n", True, False),
+        ("OLD=1\n", "n\ny\nn\n", True, False, (GENERATE, GENERATE, GENERATE, EXISTING)),
         # django-environ が無い: settings.py と .env は書かない
-        ("OLD=1\n", "", False, False),
+        ("OLD=1\n", "", False, False, (GENERATE, GENERATE, None, EXISTING)),
         # 既存の pocket.toml は残す・pocket.Dockerfile は上書き・settings.py は残す
-        (None, "n\ny\nn\nn\nn\n", True, True),
+        (
+            None,
+            "n\ny\nn\nn\nn\n",
+            True,
+            True,
+            (EXISTING, GENERATE, EXISTING, None),
+        ),
         # django-environ が無い: 既存の pocket.toml / pocket.Dockerfile を上書きする
-        (None, "y\ny\n", False, True),
+        (None, "y\ny\n", False, True, (GENERATE, GENERATE, EXISTING, None)),
     ],
 )
-def test_init_writes_same_files_as_python(
-    pocket_rs_bin, tmp_path, monkeypatch, dotenv, answers, environ, existing
+def test_init_writes_expected_files(
+    pocket_rs_bin, tmp_path, dotenv, answers, environ, existing, written
 ):
-    py_project = _project(tmp_path / "py", dotenv, existing)
-    rs_project = _project(tmp_path / "rs", dotenv, existing)
-    _run_python(py_project, answers, environ, monkeypatch)
-    _run_rust(pocket_rs_bin, rs_project, answers, environ, tmp_path)
+    project = _project(tmp_path / "rs", dotenv, existing)
+    _run_rust(pocket_rs_bin, project, answers, environ, tmp_path)
 
-    py_files = _snapshot(py_project)
-    rs_files = _snapshot(rs_project)
-    assert rs_files["pocket.toml"] is not None
-    assert _mask_secret_key(rs_files) == _mask_secret_key(py_files)
-    if rs_files[".env"] is not None and rs_files[".env"] != dotenv:
-        match = SECRET_KEY_LINE.search(rs_files[".env"])
+    files = _snapshot(project)
+    expected = _expected(dict(zip(FILES, written, strict=True)), dotenv)
+    assert _mask_secret_key(files) == expected
+    if written[3] == GENERATE:
+        assert files[".env"] is not None
+        match = SECRET_KEY_LINE.search(files[".env"])
         assert match is not None
         key = match.group(1)
         assert len(key) == 50

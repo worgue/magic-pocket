@@ -369,7 +369,7 @@ expiration_days = 30
 ## neon
 
 !!! warning "実験的な機能です"
-    Neon 対応は実験的な機能です。現在 Neon を使う利用中のプロジェクトが無く、Neon の実アカウントでの動作確認を継続していません。`pocket resource neon` のコマンド（Python 版・Rust 版 `pocket resource neon`）は、予告なく変更・廃止することがあります。
+    Neon 対応は実験的な機能です。現在 Neon を使う利用中のプロジェクトが無く、Neon の実アカウントでの動作確認を継続していません。`pocket resource neon` のコマンドは、予告なく変更・廃止することがあります。
 
 Neon PostgreSQLの設定です。Neon プロジェクトは事前に [Neon Console](https://console.neon.tech/){:target="_blank"} で作成しておく必要があります。magic-pocket はプロジェクト内にブランチ・データベース・ロールを作成します。
 
@@ -1391,8 +1391,10 @@ API キーが要るのはこのコマンドを実行する場所だけです。s
 - 導出名は **`type` 基準**（`/{pocket_key}-user/{type}`）で、env var 名（このテーブルの
   キー）には依存しません。env var をリネームしても保存先は動かず、同一 `type` の user
   secret は 1 stage につき 1 個までです。この規約は 0.12.0 で導入されました。0.11 以前で
-  provision 済みの環境は、`pocket migrate secret-paths --stage <stage>`（または引数なしの
-  `pocket migrate`）で旧パス（キー基準）から新パス（type 基準）へ移設できます（冪等）。
+  provision 済みの環境は、Python 版 CLI（`magic-pocket-cli` 0.49.0）の
+  `pocket migrate secret-paths --stage <stage>`（または引数なしの `pocket migrate`）で
+  旧パス（キー基準）から新パス（type 基準）へ移設してから上げてください（冪等。
+  [移行の手順](cli.md#migrate-from-python-cli)）。
 - **`pocket resource <db> url --stage <stage>`** は保存済み URL を stdout に出力します
   （移行ツール等が `$(...)` で食える純テキスト）。`type` 基準で解決するため、consumer の
   `DATABASE_URL` が別 backend を指していても「その backend の保存 URL」を引けます。
@@ -1549,9 +1551,8 @@ staticfiles = { store = "s3", location = "static", static = true, manifest = tru
     `link = true` を宣言すると、`pocket django deploy` / `promote` /
     `deploystatic` のすべての経路で collectstatic に `--link` が付きます。
     ビルド先が全量 symlink（0 バイト）になり、大容量資産の複製コストが
-    かかりません。upload は symlink の指す先の内容を上げるので
-    （Python 版の `aws s3 sync`・Rust 版 `pocket django` とも）、
-    従来と互換です。CLI の `pocket django deploystatic --link/--no-link`
+    かかりません。upload は symlink の指す先の内容を上げるので、
+    link の有無で S3 の内容は変わりません。CLI の `pocket django deploystatic --link/--no-link`
     フラグは宣言の上書き用に使えます。
 
     link 有効時はビルド先（`pocket_cache/static_build/<stage>/`）を

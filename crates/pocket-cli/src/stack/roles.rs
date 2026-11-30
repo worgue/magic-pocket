@@ -1,4 +1,4 @@
-//! pocket が作る IAM role の定義 (Python 版 `pocket_cli/resources/aws/iam_roles.py`)。
+//! pocket が作る IAM role の定義 (Python 版 `resources/aws/iam_roles.py`)。
 //!
 //! pocket が作る role は 4 種で、どれも [`RoleSpec`] で表す。
 //!
@@ -690,7 +690,9 @@ pub fn trusts_service(document: &Json, service: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::{read_json, repo_root, vector_dirs};
+    use super::super::testing::{
+        pretty, read_json, repo_root, update_vectors, vector_dirs, write_text,
+    };
     use super::*;
 
     fn spec_json(spec: &RoleSpec, region: &str, account_id: &str) -> Json {
@@ -714,14 +716,13 @@ mod tests {
     }
 
     #[test]
-    fn test_stage_roles_match_python() {
+    fn test_stage_roles_match_vectors() {
         let root = repo_root();
         let mut failures = Vec::new();
         let mut count = 0;
         let mut merged = 0;
         for dir in vector_dirs() {
             let manifest = read_json(&dir.join("manifest.json"));
-            let want = read_json(&dir.join("roles.json"));
             let ctx = super::super::testing::context(&root, &manifest);
             let region = ctx
                 .general
@@ -736,6 +737,11 @@ mod tests {
                     .map(|s| spec_json(s, region, account_id))
                     .collect(),
             );
+            if update_vectors() {
+                write_text(&dir.join("roles.json"), &pretty(&got));
+                continue;
+            }
+            let want = read_json(&dir.join("roles.json"));
             count += specs.len();
             let containers = ctx.container.len();
             if ctx.external_roles && containers > 1 {
@@ -743,10 +749,13 @@ mod tests {
             }
             if dump(&got) != dump(&want) {
                 failures.push(format!(
-                    "{}:\n  rust:   {got}\n  python: {want}",
+                    "{}:\n  rust:   {got}\n  vector: {want}",
                     dir.display()
                 ));
             }
+        }
+        if update_vectors() {
+            return;
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
         assert!(count > 80, "role が少なすぎます: {count}");

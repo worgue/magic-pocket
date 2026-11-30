@@ -2,7 +2,8 @@
 
 moto は CloudFront・ACM・WAF・SES の stack や Lambda の image を扱えないので、ここでは
 S3 だけの最小の stage で、パイプライン全体 (state bucket の確保 → 状態の判定 → 作成 →
-state の記録 → 削除) と、Python 版との相互運用 (同じ state・同じ bucket) を見る。
+state の記録 → 削除) と、Python 版 CLI (0.49 まで) が deploy した stage
+(同じ state・同じ bucket) を引き継げることを見る。
 リソースごとの書き込みは部品の e2e (`test_*_write_e2e.py`)、手順の順と分岐は Rust の
 テスト (fake) が持つ。
 """
@@ -11,7 +12,6 @@ from __future__ import annotations
 
 import json
 import subprocess
-import sys
 from pathlib import Path
 
 import boto3
@@ -20,23 +20,6 @@ import pytest
 pytestmark = pytest.mark.usefixtures("moto_versioning_root")
 
 REGION = "ap-southeast-1"
-
-_PY_STATE = """
-import json, sys
-from pocket.context import Context
-from pocket_cli.resources.aws.state import create_state_store
-ctx = Context.from_toml(stage=sys.argv[1])
-store = create_state_store(ctx)
-if len(sys.argv) > 2:
-    store.record(json.loads(sys.argv[2]))
-print(json.dumps(store.load()))
-"""
-
-_PY_DEPLOY = """
-import sys
-from pocket_cli.cli.deploy_cli import run_deploy
-run_deploy(sys.argv[1], yes=True)
-"""
 
 
 def _client(service: str, endpoint: str):
@@ -83,19 +66,6 @@ def _ok(pocket_rs, root: Path, command: str, *args: str):
     return result
 
 
-def _py(pocket_rs, root: Path, script: str, *args: str) -> str:
-    result = subprocess.run(  # noqa: S603 sys.executable + 固定スクリプト
-        [sys.executable, "-c", script, "prod", *args],
-        cwd=root,
-        env=_env(pocket_rs),
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stderr
-    lines = result.stdout.strip().splitlines()
-    return lines[-1] if lines else ""
-
-
 def _buckets(endpoint: str, prefix: str) -> list[str]:
     names = [b["Name"] for b in _client("s3", endpoint).list_buckets()["Buckets"]]
     return sorted(name for name in names if name.startswith(prefix))
@@ -104,6 +74,31 @@ def _buckets(endpoint: str, prefix: str) -> list[str]:
 def _state(endpoint: str, bucket: str) -> dict:
     body = _client("s3", endpoint).get_object(Bucket=bucket, Key="resources.json")
     return json.loads(body["Body"].read())
+
+
+def _create_private_bucket(s3, bucket: str) -> None:
+    s3.create_bucket(
+        Bucket=bucket, CreateBucketConfiguration={"LocationConstraint": REGION}
+    )
+    s3.put_public_access_block(
+        Bucket=bucket,
+        PublicAccessBlockConfiguration={
+            "BlockPublicAcls": True,
+            "IgnorePublicAcls": True,
+            "BlockPublicPolicy": True,
+            "RestrictPublicBuckets": True,
+        },
+    )
+
+
+def _put_state(s3, bucket: str, state: dict) -> None:
+    """state を Python 版の書き方 (indent=2) で置く"""
+    s3.put_object(
+        Bucket=bucket,
+        Key="resources.json",
+        Body=json.dumps(state, indent=2).encode(),
+        ContentType="application/json",
+    )
 
 
 def test_deploy_destroy_redeploy(pocket_rs, moto_endpoint, tmp_path):
@@ -144,29 +139,37 @@ def test_deploy_destroy_redeploy(pocket_rs, moto_endpoint, tmp_path):
     assert _buckets(moto_endpoint, "prod-dplcycle") == []
 
 
-def test_state_is_shared_with_python(pocket_rs, moto_endpoint, tmp_path):
+def test_stage_deployed_by_python_is_taken_over(pocket_rs, moto_endpoint, tmp_path):
     root = _project(tmp_path, "dplstate")
     state_bucket = "prod-dplstate-pocket-state"
 
     # Python 版が deploy した stage を Rust が引き継ぐ: 何も作り直さない
-    _py(pocket_rs, root, _PY_DEPLOY)
-    by_python = _state(moto_endpoint, state_bucket)
+    by_python = {
+        "version": 1,
+        "resources": {"s3": {"bucket_name": "prod-dplstate-pocket"}},
+    }
+    s3 = _client("s3", moto_endpoint)
+    for bucket in (state_bucket, "prod-dplstate-pocket"):
+        _create_private_bucket(s3, bucket)
+    _put_state(s3, state_bucket, by_python)
     result = _ok(pocket_rs, root, "deploy")
     assert "S3 is already the latest version." in result.stderr
     assert _state(moto_endpoint, state_bucket) == by_python
 
     # Python 版が書いた別の記録を、Rust の記録が消さない (種別ごとに merge する)
     other = {"upstash": {"database_name": "kept"}}
-    _py(pocket_rs, root, _PY_STATE, json.dumps(other))
+    _put_state(
+        s3,
+        state_bucket,
+        {**by_python, "resources": {**by_python["resources"], **other}},
+    )
     _ok(pocket_rs, root, "destroy", "-y")
     _ok(pocket_rs, root, "deploy")
-    merged = json.loads(_py(pocket_rs, root, _PY_STATE))
+    merged = _state(moto_endpoint, state_bucket)
     assert merged["resources"]["upstash"] == {"database_name": "kept"}
     assert merged["resources"]["s3"] == {"bucket_name": "prod-dplstate-pocket"}
     # Rust が書いた state のテキストは Python 版の書き方 (indent=2) と同じ
-    raw = _client("s3", moto_endpoint).get_object(
-        Bucket=state_bucket, Key="resources.json"
-    )
+    raw = s3.get_object(Bucket=state_bucket, Key="resources.json")
     assert raw["Body"].read().decode() == json.dumps(merged, indent=2)
 
 
