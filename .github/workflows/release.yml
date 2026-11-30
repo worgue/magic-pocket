@@ -7,10 +7,20 @@ name: release
 # Release は PyPI publish とバイナリの両方が揃ってから作る (needs)。一部が失敗したら
 # `gh run rerun <run id> --failed` で失敗 job だけ再実行する。release job は既存の Release が
 # あれば本文を更新して asset を --clobber で差し替えるので、再実行に耐える。
+#
+# 手動起動 (workflow_dispatch) は、tag を切らずに CLI のビルドだけを回す入口。PyPI への publish と
+# GitHub Release の作成は tag の push でしか動かない。ビルド時間の計測と確認に使う
+# (`gh workflow run release.yml --ref dev`。使い方は docs/releasing.md)。
 on:
   push:
     tags:
       - "[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+    inputs:
+      cache:
+        description: "rust-cache を使う (false = cache なしのフルビルドを測る)"
+        type: boolean
+        default: true
 permissions: {}
 env:
   BIN: pocket
@@ -18,6 +28,8 @@ env:
   CARGO_BUILD_JOBS: default
 jobs:
   publish:
+    # tag の push だけ (手動起動では publish しない)
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -67,6 +79,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Check tag matches Cargo.toml version
+        if: github.ref_type == 'tag'
         run: |
           version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' crates/pocket-cli/Cargo.toml | head -1)
           if [ "$version" != "$GITHUB_REF_NAME" ]; then
@@ -78,16 +91,36 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+        if: github.event_name != 'workflow_dispatch' || inputs.cache
         with:
           key: ${{ matrix.target }}
+      - name: runner の資源を表示
+        run: |
+          if [ "$(uname)" = Darwin ]; then
+            sysctl -n hw.ncpu hw.memsize
+          else
+            nproc
+            grep MemTotal /proc/meminfo
+          fi
       - name: musl ツールチェーンを導入
         if: matrix.apt
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ${{ matrix.apt }}
       - name: ビルド
-        run: cargo build --release --locked -p magic-pocket-cli-rs --target ${{ matrix.target }}
-      - name: 動作と版を確認
+        # --timings: crate 別のビルド時間 (target/cargo-timings/cargo-timing.html) を残す
+        run: cargo build --release --locked --timings -p magic-pocket-cli-rs --target ${{ matrix.target }}
+      - name: ビルド時間の内訳を保存
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: timings-${{ matrix.target }}
+          path: target/cargo-timings/cargo-timing.html
+          if-no-files-found: warn
+      - name: 動作を確認
         run: |
           "target/${{ matrix.target }}/release/${BIN}" --version
+      - name: 版を確認
+        if: github.ref_type == 'tag'
+        run: |
           "target/${{ matrix.target }}/release/${BIN}" --version | grep -q " ${GITHUB_REF_NAME}$"
       - name: アーカイブを作成
         run: |
@@ -102,7 +135,7 @@ jobs:
           ls -l dist
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.target }}
+          name: dist-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
 
@@ -111,6 +144,7 @@ jobs:
   # Release の存在で表す)
   github-release:
     needs: [publish, build-cli]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -120,6 +154,8 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: dist
+          # 配布物だけ (ビルド時間の内訳 timings-* は Release に載せない)
+          pattern: dist-*
           merge-multiple: true
       - name: CHANGELOG から Release 本文を切り出す
         run: |
