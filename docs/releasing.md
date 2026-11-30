@@ -114,6 +114,31 @@ GitHub Release (本文は CHANGELOG の当該節) に添付**する。
     `GH013` で拒否される。ff できない (main が分岐している) ときは ship-prod が止まるので、
     force push せず報告する。
 
+## CLI のビルド時間と cache
+
+`release.yml` の `build-cli` は、cache が無いと linux で 13 分前後、macOS (3 コアの runner) で
+30 分前後かかる (大半は aws-sdk-* のコンパイル)。cache があれば 4 target とも 2〜3 分で終わる。
+
+- **cache は dev の push が作る**: tag で起動した run が読める cache は default branch (dev) の
+  ものだけなので、`release.yml` は依存・profile・workflow が変わった dev の push
+  (`Cargo.lock` / `Cargo.toml` / `crates/*/Cargo.toml` / `.cargo/config.toml` /
+  `.github/workflows/release.yml`) でも起動し、CLI のビルドだけを回して cache を保存する
+  (PyPI への publish と GitHub Release の作成は tag の push でしか動かない)。tag の run は
+  cache を読むだけで保存しない
+- **依存を上げた直後は cache を作る run を待つ**: 依存の更新 (Dependabot の merge など) が dev に
+  入ると、cache を作る run が 30 分前後かかる。その run が終わる前に tag を打つと、リリースの
+  ビルドは cache なしの時間になる。急がないなら
+  `gh run list --workflow release.yml --branch dev` で完走を確かめてから `just ship-prod` を依頼する。
+  リリースコミットは version しか変えないので、依存の作り直しは起きない
+- **依存が全部作り直しになる変更をしたら `prefix-key` を上げる**: release profile や feature の
+  構成を変える commit では、`release.yml` の rust-cache の `prefix-key` (`vN-rust-release`) を上げる
+  (古い cache の上にフルビルドを載せない)
+- **手動で回す**: `gh workflow run release.yml --ref dev` (op が host で実行する。LLM の token では
+  起動できない)。`-f cache=false` を付けると cache を使わずにビルドする (時間の計測用)。
+  crate 別の時間は、run の artifact `timings-<target>` の `cargo-timing.html` で見られる
+- **job が runner の喪失で落ちたら**: "The hosted runner lost communication with the server" は
+  runner の資源不足で、ビルドの失敗ではない。`gh run rerun <run id> --failed` で再実行する
+
 !!! note "dev / main の運用について"
     magic-pocket は **dev ベース運用**。日常の作業とリリースコミットは dev 上で行う。
     main は dev を fast-forward で追う昇格ポインタで、op の `just ship-prod` だけが進める
