@@ -14,3 +14,59 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# --- release ビルドの時間 ---
+# aws-sdk-* は生成コードが巨大で、release の最適化 (opt-level 3) に時間の大半を使う
+# (macOS の runner では aws-sdk-ec2 だけで 16 分)。CLI は通信待ちが支配的なので、この群だけ
+# opt-level を下げる。package の指定に glob は使えないので crate ごとに書く
+# (aws-sdk-* を足したらここにも足す)。変えたら release.yml の rust-cache の prefix-key を上げる
+[profile.release.package.aws-sdk-backup]
+opt-level = 1
+[profile.release.package.aws-sdk-cloudformation]
+opt-level = 1
+[profile.release.package.aws-sdk-cloudfrontkeyvaluestore]
+opt-level = 1
+[profile.release.package.aws-sdk-cloudwatchlogs]
+opt-level = 1
+[profile.release.package.aws-sdk-codebuild]
+opt-level = 1
+[profile.release.package.aws-sdk-dsql]
+opt-level = 1
+[profile.release.package.aws-sdk-ec2]
+opt-level = 1
+[profile.release.package.aws-sdk-ecr]
+opt-level = 1
+[profile.release.package.aws-sdk-efs]
+opt-level = 1
+[profile.release.package.aws-sdk-iam]
+opt-level = 1
+[profile.release.package.aws-sdk-lambda]
+opt-level = 1
+[profile.release.package.aws-sdk-rds]
+opt-level = 1
+[profile.release.package.aws-sdk-resourcegroupstagging]
+opt-level = 1
+[profile.release.package.aws-sdk-route53]
+opt-level = 1
+[profile.release.package.aws-sdk-s3]
+opt-level = 1
+[profile.release.package.aws-sdk-secretsmanager]
+opt-level = 1
+[profile.release.package.aws-sdk-ses]
+opt-level = 1
+[profile.release.package.aws-sdk-sesv2]
+opt-level = 1
+[profile.release.package.aws-sdk-sns]
+opt-level = 1
+[profile.release.package.aws-sdk-sqs]
+opt-level = 1
+[profile.release.package.aws-sdk-ssm]
+opt-level = 1
+[profile.release.package.aws-sdk-sso]
+opt-level = 1
+[profile.release.package.aws-sdk-ssooidc]
+opt-level = 1
+[profile.release.package.aws-sdk-sts]
+opt-level = 1
+[profile.release.package.aws-sdk-wafv2]
+opt-level = 1
