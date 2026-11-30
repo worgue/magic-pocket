@@ -42,7 +42,7 @@ EXPECTED_ASSETS=8
 # 版の正本 (tag と一致させる version)。VERSION_FILES は同じ version を持つほかのファイルで、
 # 昇格対象の commit にあるものは全部が一致しなければ止める (release.yml の検査を push の前に行う)
 VERSION_SOURCE="pyproject.toml"
-VERSION_FILES="packages/magic-pocket-cli/pyproject.toml crates/pocket-cli/Cargo.toml"
+VERSION_FILES="crates/pocket-cli/Cargo.toml"
 
 MODE="${1:?サブコマンドが必要です (prod)}"
 SHA_ARG="${2:-}"

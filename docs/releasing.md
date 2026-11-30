@@ -2,9 +2,8 @@
 
 `magic-pocket` (runtime lib) を PyPI へ、CLI `pocket` を GitHub Release へ
 リリースするときの手順。**tag `X.Y.Z` の push で GitHub Actions
-(`.github/workflows/release.yml`、PyPI Trusted Publishing / OIDC) が runtime lib と
-`magic-pocket-cli` (廃止の案内を出すだけの stub) を build & publish** し、あわせて
-**CLI `pocket` の 4 target のバイナリをビルドして
+(`.github/workflows/release.yml`、PyPI Trusted Publishing / OIDC) が runtime lib を build & publish** し、
+あわせて **CLI `pocket` の 4 target のバイナリをビルドして
 GitHub Release (本文は CHANGELOG の当該節) に添付**する。
 
 役割は 2 つに分かれる:
@@ -30,9 +29,8 @@ GitHub Release (本文は CHANGELOG の当該節) に添付**する。
 ## 手順
 
 1. **version をバンプする** (tag と一致が必須。`release.yml` の "Check tag matches
-   package versions" が両 pyproject の version == tag を検証する):
+   package versions" が下の 2 つの version == tag を検証する):
    - `pyproject.toml` の `version`
-   - `packages/magic-pocket-cli/pyproject.toml` の `version` (stub。依存なし)
    - `crates/pocket-cli/Cargo.toml` の `version` (CLI `pocket`。`--version` と
      Release の asset の版がこれになる。`release.yml` の build-cli も tag との一致を検証する)
 2. **`uv.lock` と `Cargo.lock` を反映する** (version バンプで差分が出る。`uv lock` か
@@ -49,9 +47,8 @@ GitHub Release (本文は CHANGELOG の当該節) に添付**する。
    green を確かめたら、リリースコミットの sha を添えて op に手順 6 を依頼する。
 6. **op が `just ship-prod` を実行する** (host の main worktree)。リリースするときだけ
    確認 (y/N) を挟み、次を順に行う:
-   - version の一致 (`pyproject.toml` / `packages/magic-pocket-cli/pyproject.toml` /
-     `crates/pocket-cli/Cargo.toml`)、CHANGELOG の `## [X.Y.Z]` の節があること・
-     `[Unreleased]` に中身が残っていないこと・課題番号が無いことを確かめる
+   - version の一致 (`pyproject.toml` / `crates/pocket-cli/Cargo.toml`)、CHANGELOG の
+     `## [X.Y.Z]` の節があること・`[Unreleased]` に中身が残っていないこと・課題番号が無いことを確かめる
    - origin/dev 先端の CI (`test.yml`) が success であることを確かめる (実行中なら待つ。
      run が無ければ止まる)
    - origin/main を ff し、main worktree の checkout を追随させる

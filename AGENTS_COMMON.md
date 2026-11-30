@@ -128,8 +128,6 @@ uv run pyright
   (Python 版 CLI は 0.49 系で廃止した。コメントの「Python 版」はそれを指す)。
   Rust lib (`crates/pocket-rs`) には CLI 用の依存を足さない (runtime の依存を増やさない)。
 - **`magic-pocket-rs` (`crates/pocket-rs/`)**: Rust の runtime lib (利用側の Lambda に入る)。
-- **`magic-pocket-cli` (`packages/magic-pocket-cli/`)**: PyPI に出す廃止の案内の stub。依存なし・entry point
-  1 ファイルだけで、機能を足さない。案内の版を publish した後に directory ごと消す。
 - **CloudFormation template (`crates/pocket-cli/templates/cloudformation/`)**:
   `crates/pocket-cli/src/stack/` が描画する。stack の `pocket:template_hash` タグは描画後のテキストの hash
   なので、**コメント 1 文字の変更でも全利用者の stack が REQUIRE_UPDATE になる** (template の中の

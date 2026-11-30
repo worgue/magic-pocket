@@ -8,12 +8,6 @@ resolution-markers = [
     "python_full_version < '3.11'",
 ]
 
-[manifest]
-members = [
-    "magic-pocket",
-    "magic-pocket-cli",
-]
-
 [[package]]
 name = "annotated-types"
 version = "0.7.0"
@@ -975,11 +969,6 @@ dev = [
     { name = "pytest", marker = "python_full_version >= '3.11'", specifier = ">=7.4.4" },
     { name = "ruff", marker = "python_full_version >= '3.11'", specifier = ">=0.2.1" },
 ]
-
-[[package]]
-name = "magic-pocket-cli"
-version = "0.50.0"
-source = { editable = "packages/magic-pocket-cli" }
 
 [[package]]
 name = "markdown"

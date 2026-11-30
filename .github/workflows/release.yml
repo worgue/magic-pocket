@@ -1,8 +1,7 @@
 name: release
-# tag push (例: 0.2.0) で magic-pocket と magic-pocket-cli (廃止の案内を出すだけの stub) を
-# PyPI へ publish し、CLI (`pocket`) の各 target のバイナリをビルドして GitHub Release に tar.gz + sha256 を置く
-# (Release の本文は CHANGELOG の当該節)。
-# PyPI の認証は Trusted Publishing (OIDC)。両 PyPI プロジェクトに、この repo /
+# tag push (例: 0.2.0) で magic-pocket を PyPI へ publish し、CLI (`pocket`) の各 target の
+# バイナリをビルドして GitHub Release に tar.gz + sha256 を置く (Release の本文は CHANGELOG の当該節)。
+# PyPI の認証は Trusted Publishing (OIDC)。PyPI プロジェクトに、この repo /
 # この workflow ファイル名 / environment "pypi" を Trusted Publisher として登録する。
 #
 # Release は PyPI publish とバイナリの両方が揃ってから作る (needs)。一部が失敗したら
@@ -32,18 +31,14 @@ jobs:
           python3 - <<'PY'
           import os, re, sys
           tag = os.environ["GITHUB_REF_NAME"]
-          for p in (
-              "pyproject.toml",
-              "packages/magic-pocket-cli/pyproject.toml",
-              "crates/pocket-cli/Cargo.toml",
-          ):
+          for p in ("pyproject.toml", "crates/pocket-cli/Cargo.toml"):
               v = re.search(r'^version = "([^"]+)"', open(p).read(), re.M).group(1)
               if v != tag:
                   sys.exit(f"{p} の version {v} が tag {tag} と一致しません")
           print(f"ok: {tag}")
           PY
-      - name: Build packages
-        run: uv build --all-packages
+      - name: Build package
+        run: uv build
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
 
