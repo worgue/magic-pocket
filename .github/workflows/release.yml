@@ -74,6 +74,10 @@ jobs:
   # CLI のバイナリ。host (macOS arm64) と VM (linux aarch64 / x86_64) の両方に
   # 同じ tag の binary が揃うよう 4 target を出す。musl は静的リンクで配布先の glibc に依らない。
   # public repo なので macOS runner の課金倍率は掛からない
+  #
+  # cache なしのビルドは linux で 13 分前後、macOS (3 コア) で 30 分前後かかる。大半は aws-sdk-* の
+  # コンパイルで、まれに runner が資源不足で応答を失って job が落ちる
+  # ("The hosted runner lost communication with the server")。その場合は失敗した job だけ再実行する
   build-cli:
     strategy:
       fail-fast: false
