@@ -1,6 +1,6 @@
 [package]
 name = "magic-pocket-cli-rs"
-version = "0.49.1"
+version = "0.50.0"
 edition = "2021"
 description = "magic-pocket の CLI"
 publish = false

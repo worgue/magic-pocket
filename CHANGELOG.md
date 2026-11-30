@@ -4,7 +4,7 @@
 書き方は[Keep a Changelog](http://keepachangelog.com/en/1.0.0/)に基づきます。<br>
 バージョンは[Semantic Versioning](http://semver.org/spec/v2.0.0.html)に従います。
 
-## [Unreleased]
+## [0.50.0](https://github.com/worgue/magic-pocket/releases/tag/0.50.0) - 2026-11-30
 
 ### Removed
 - **破壊的変更**: Python 版 CLI（PyPI の `magic-pocket-cli`）を廃止しました。CLI は Python の要らない単一の
