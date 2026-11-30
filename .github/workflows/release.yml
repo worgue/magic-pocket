@@ -8,13 +8,26 @@ name: release
 # `gh run rerun <run id> --failed` で失敗 job だけ再実行する。release job は既存の Release が
 # あれば本文を更新して asset を --clobber で差し替えるので、再実行に耐える。
 #
-# 手動起動 (workflow_dispatch) は、tag を切らずに CLI のビルドだけを回す入口。PyPI への publish と
-# GitHub Release の作成は tag の push でしか動かない。ビルド時間の計測と確認に使う
-# (`gh workflow run release.yml --ref dev`。使い方は docs/releasing.md)。
+# tag 以外の起動は CLI のビルドだけを行う (PyPI への publish と GitHub Release の作成は tag の
+# push でしか動かない):
+# - dev への push (依存・release profile・この workflow が変わったとき): release ビルドの cache を
+#   温める。tag の run が読める cache は default branch (dev) のものだけなので、ここで保存した
+#   cache がリリースのビルドに効く (tag の run 自身は cache を保存しない)
+# - 手動起動 (workflow_dispatch): ビルド時間の計測と確認
+#   (`gh workflow run release.yml --ref dev`。使い方は docs/releasing.md)
 on:
   push:
     tags:
       - "[0-9]+.[0-9]+.[0-9]+"
+    branches:
+      - dev
+    # branch の push にだけ効く (tag の push は paths で絞られない)
+    paths:
+      - Cargo.lock
+      - Cargo.toml
+      - crates/*/Cargo.toml
+      - .cargo/config.toml
+      - .github/workflows/release.yml
   workflow_dispatch:
     inputs:
       cache:
@@ -22,6 +35,10 @@ on:
         type: boolean
         default: true
 permissions: {}
+# dev の cache 用のビルドは、新しい push が来たら古い方を止める (tag の run は止めない)
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 env:
   BIN: pocket
   # .cargo/config.toml の `jobs = 2` は開発用 VM の保護用。runner では上限を外す
@@ -93,7 +110,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         if: github.event_name != 'workflow_dispatch' || inputs.cache
         with:
-          key: ${{ matrix.target }}
+          # release profile や feature を変えて依存が全部作り直しになるときは上げる
+          prefix-key: v1-rust-release
+          shared-key: ${{ matrix.target }}
+          # tag の run が保存した cache はほかの run から読めないので、保存は dev だけ
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
       - name: runner の資源を表示
         run: |
           if [ "$(uname)" = Darwin ]; then
