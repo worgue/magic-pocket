@@ -9,7 +9,9 @@ jobs:
   # auto-merge 可否の判定 (依存ごとの semver 判定)。テスト実行のゲートではない。
   # 全依存が「patch (0.0.x を除く)」か「0.x でない minor」のときだけ自動マージする。
   # major / 0.x への minor (semver §4 で breaking になりうる) / 0.0.x への変更が 1 つでも
-  # あれば PR 全体 (group の bundle) を人手レビューに回す。ecosystem の特例は持たない。
+  # あれば PR 全体 (group の bundle) を人手レビューに回す。ecosystem の特例は bun (example の
+  # frontend) だけ: frontend を検査する job が無いので、semver に依らず人手に回す
+  # (branch 名 `dependabot/bun/` で判定)。
   # job の if は PR の作成者で見る (actor で見ると base 取り込み後に job ごと skip され、
   # just test が走らない。KN1617)。自動マージは actor が Dependabot の run だけ。
   meta:
@@ -28,6 +30,7 @@ jobs:
         id: gate
         env:
           DEPS: ${{ steps.meta.outputs.updated-dependencies-json }}
+          HEAD_REF: ${{ github.head_ref }}
         run: |
           echo "$DEPS" | jq -c '.[] | {dependencyName, updateType, prevVersion, newVersion, dependencyGroup}' || true
           ok=$(jq -r '
@@ -40,6 +43,7 @@ jobs:
               or (.updateType == "version-update:semver-minor" and (zero_x | not))))
             end' <<<"$DEPS") || ok=false
           [ "$ok" = "true" ] || ok=false
+          case "$HEAD_REF" in dependabot/bun/*) ok=false ;; esac
           echo "automerge=$ok" | tee -a "$GITHUB_OUTPUT"
 
   # 全 Dependabot PR で lint (ruff / pyright / clippy) と just test (pytest + cargo test) を

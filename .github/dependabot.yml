@@ -28,3 +28,11 @@ updates:
     groups:
       actions:
         update-types: [minor, patch]
+  - package-ecosystem: bun # example-dsql の frontend。auto-merge しない (workflow の gate で除外。merge は手動)
+    directory: /example-dsql/frontend
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      frontend:
+        update-types: [minor, patch]
