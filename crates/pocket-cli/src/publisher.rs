@@ -37,8 +37,8 @@ use tokio::task::JoinSet;
 
 use crate::mapfile::{MapEntry, StaticMap};
 use crate::release::{
-    build_current_document, build_release_document, current_key, decode_current, decode_release,
-    encode_current, encode_release, now_iso8601_utc, release_key, CurrentDocument,
+    build_current_document, build_release_document, check_release_id, current_key, decode_current,
+    decode_release, encode_current, encode_release, now_iso8601_utc, release_key, CurrentDocument,
 };
 use crate::sources::{enumerate_sources, LocalFile};
 
@@ -61,6 +61,8 @@ pub struct PublishOptions {
     pub allow_dirty: bool,
     pub adopt: bool,
     pub verify_existing: bool,
+    /// false なら object と release 表だけを上げ、current を読まず・書かない (`--no-switch`)
+    pub switch: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,6 +195,8 @@ pub struct StaticPublisher {
     pub base_dir: PathBuf,
     pub jobs: usize,
     pub s3: Client,
+    /// route の設定の map の代わりに使う map (`publish --map`。絶対 path)
+    pub map_override: Option<PathBuf>,
 }
 
 impl StaticPublisher {
@@ -209,6 +213,7 @@ impl StaticPublisher {
             base_dir,
             jobs: jobs.max(1),
             s3,
+            map_override: None,
         }
     }
 
@@ -219,7 +224,10 @@ impl StaticPublisher {
     }
 
     pub fn map_file(&self) -> PathBuf {
-        self.base_dir.join(&self.route.map_path)
+        match &self.map_override {
+            Some(path) => path.clone(),
+            None => self.base_dir.join(&self.route.map_path),
+        }
     }
 
     pub fn key_prefix(&self) -> &str {
@@ -293,14 +301,18 @@ impl StaticPublisher {
     }
 
     pub fn read_map(&self) -> Result<StaticMap> {
-        let path = self.map_file();
+        self.read_map_at(&self.map_file())
+    }
+
+    /// `path` の map を読む (形式・route 名の一致・rel_key の衝突を確かめる)
+    pub fn read_map_at(&self, path: &Path) -> Result<StaticMap> {
         if !path.is_file() {
             bail!(
                 "map ファイルがありません: {}\n  初回は `pocket static publish --hash-generate` か `pocket static hash generate` で作ってください",
                 path.display()
             );
         }
-        let text = std::fs::read_to_string(&path)?;
+        let text = std::fs::read_to_string(path)?;
         let static_map = StaticMap::loads(&text).map_err(|e| anyhow!("{}: {e}", path.display()))?;
         if static_map.route != self.route_label() {
             bail!(
@@ -533,8 +545,12 @@ impl StaticPublisher {
 
     pub async fn publish(self: Arc<Self>, opts: PublishOptions) -> Result<PublishResult> {
         // 開始時点の current。最後の If-Match に同じ値を使い、途中で別の publish が
-        // 切り替えていたら競合として止める
-        let current_etag = self.current_etag().await?;
+        // 切り替えていたら競合として止める。切り替えない publish は current に触らない
+        let current_etag = if opts.switch {
+            self.current_etag().await?
+        } else {
+            None
+        };
 
         let mut files = self.enumerate_sources()?;
         eprintln!(
@@ -607,16 +623,29 @@ impl StaticPublisher {
         self.clone()
             .transfer(targets, Arc::new(existing), opts.adopt, &mut result)
             .await?;
-        self.write_release(&static_map, current_etag.as_deref())
-            .await?;
+        self.put_release_table(&static_map).await?;
+        let counts = format!(
+            "upload {}, copy {}, skip {}, 照合 {}",
+            result.uploaded, result.copied, result.skipped, result.verified
+        );
+        if !opts.switch {
+            eprintln!(
+                "[{}] release {} を上げました ({counts})。current は切り替えていません (切り替えは `pocket static switch`)",
+                self.route_label(),
+                static_map.release_id(),
+            );
+            return Ok(result);
+        }
+        let document = build_current_document(
+            &static_map.release_id(),
+            Some(&static_map.content_sha256()),
+            &now_iso8601_utc(),
+        );
+        self.put_current(&document, current_etag.as_deref()).await?;
         eprintln!(
-            "[{}] release {} を公開しました (upload {}, copy {}, skip {}, 照合 {})",
+            "[{}] release {} を公開しました ({counts})",
             self.route_label(),
             static_map.release_id(),
-            result.uploaded,
-            result.copied,
-            result.skipped,
-            result.verified
         );
         Ok(result)
     }
@@ -759,11 +788,8 @@ impl StaticPublisher {
         }
     }
 
-    async fn write_release(
-        &self,
-        static_map: &StaticMap,
-        current_etag: Option<&str>,
-    ) -> Result<()> {
+    /// release 表を書く。同じ id の表は同じ内容なので、既にあれば (412) そのままにする
+    async fn put_release_table(&self, static_map: &StaticMap) -> Result<()> {
         let rel_key = release_key(self.meta_prefix(), &static_map.release_id());
         let body = encode_release(&build_release_document(static_map))?;
         match self
@@ -778,12 +804,16 @@ impl StaticPublisher {
             .send()
             .await
         {
-            Ok(_) => {}
-            Err(e) if is_precondition_failed(&e) => {}
-            Err(e) => return Err(s3_err(e, &format!("PutObject {rel_key}"))),
+            Ok(_) => Ok(()),
+            Err(e) if is_precondition_failed(&e) => Ok(()),
+            Err(e) => Err(s3_err(e, &format!("PutObject {rel_key}"))),
         }
-        let published_at = now_iso8601_utc();
-        let body = encode_current(&build_current_document(static_map, &published_at))?;
+    }
+
+    /// current を書く。`expected_etag` は読んだ時点の current の ETag (無かったなら None)。
+    /// その後に別の publish / switch が current を書いていたら、競合として止まる
+    async fn put_current(&self, document: &Value, expected_etag: Option<&str>) -> Result<()> {
+        let body = encode_current(document)?;
         let mut req = self
             .s3
             .put_object()
@@ -791,22 +821,105 @@ impl StaticPublisher {
             .key(current_key(self.meta_prefix()))
             .body(ByteStream::from(body))
             .content_type("application/json");
-        req = match current_etag {
+        req = match expected_etag {
             None => req.if_none_match("*"),
             Some(etag) => req.if_match(etag),
         };
         match req.send().await {
             Ok(_) => Ok(()),
             Err(e) if is_precondition_failed(&e) => {
-                bail!("別の publish が同じ route の current を更新しました。内容を確かめてから再実行してください")
+                bail!("別の publish / switch が同じ route の current を更新しました。内容を確かめてから再実行してください")
             }
             Err(e) => Err(s3_err(e, "PutObject current")),
         }
     }
 
+    // --- switch ---
+
+    /// current を、S3 に上げ済みの release `release_id` に切り替える。
+    ///
+    /// release 表と、表が参照する object が全部あることを確かめてから current を書く
+    /// (purge 後の release に切り替えて 404 を配らない)。今の current と同じ release でも
+    /// 確認は通し、省くのは書き込みだけ。`map_sha256` は map から切り替えるときだけ渡す
+    pub async fn switch(&self, release_id: &str, map_sha256: Option<&str>) -> Result<()> {
+        check_release_id(release_id)?;
+        let label = self.route_label();
+        let before = self.current_with_etag().await?;
+
+        let rel_key = release_key(self.meta_prefix(), release_id);
+        let data = match self
+            .s3
+            .get_object()
+            .bucket(&self.bucket)
+            .key(&rel_key)
+            .send()
+            .await
+        {
+            Ok(res) => res.body.collect().await?.into_bytes(),
+            Err(e) if is_not_found(&e) => bail!(
+                "[{label}] release {release_id} の release 表が S3 にありません (s3://{}/{rel_key})。先に `pocket static publish --map <file> --no-switch` で上げてください",
+                self.bucket
+            ),
+            Err(e) => return Err(s3_err(e, &format!("GetObject {rel_key}"))),
+        };
+        let document = decode_release(&data)?;
+        if document.release != release_id {
+            bail!(
+                "release 表 {rel_key} の id ({}) が key と一致しません",
+                document.release
+            );
+        }
+
+        let existing = self.list_existing().await?;
+        let mut missing: Vec<String> = Vec::new();
+        for (path, rel) in &document.entries {
+            let Some(rel) = rel.as_str() else {
+                bail!("release 表 {rel_key} の {path:?} の値が文字列ではありません");
+            };
+            let key = format!("{}{}", self.key_prefix(), rel);
+            if !existing.contains_key(&key) {
+                missing.push(key);
+            }
+        }
+        if !missing.is_empty() {
+            missing.sort();
+            bail!(
+                "[{label}] release {release_id} が参照する object が S3 にありません ({} 件。purge の後などです)。その release の map で publish し直してください:\n  {}",
+                missing.len(),
+                missing
+                    .iter()
+                    .take(20)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n  ")
+            );
+        }
+
+        let before_release = before.as_ref().map(|(doc, _)| doc.release.as_str());
+        if before_release == Some(release_id) {
+            eprintln!(
+                "[{label}] release {release_id} は既に current です (current は書き換えていません)"
+            );
+            return Ok(());
+        }
+        let new_document = build_current_document(release_id, map_sha256, &now_iso8601_utc());
+        let expected_etag = before.as_ref().and_then(|(_, etag)| etag.as_deref());
+        self.put_current(&new_document, expected_etag).await?;
+        eprintln!(
+            "[{label}] current を {} → {release_id} に切り替えました",
+            before_release.unwrap_or("無し")
+        );
+        Ok(())
+    }
+
     // --- status / purge ---
 
     pub async fn current(&self) -> Result<Option<CurrentDocument>> {
+        Ok(self.current_with_etag().await?.map(|(doc, _)| doc))
+    }
+
+    /// current の本文と、その本文を読んだ応答の ETag
+    async fn current_with_etag(&self) -> Result<Option<(CurrentDocument, Option<String>)>> {
         match self
             .s3
             .get_object()
@@ -816,8 +929,9 @@ impl StaticPublisher {
             .await
         {
             Ok(res) => {
+                let etag = res.e_tag().map(|s| s.to_string());
                 let data = res.body.collect().await?.into_bytes();
-                Ok(Some(decode_current(&data)?))
+                Ok(Some((decode_current(&data)?, etag)))
             }
             Err(e) if is_not_found(&e) => Ok(None),
             Err(e) => Err(s3_err(e, "GetObject current")),
@@ -953,13 +1067,7 @@ pub fn warn(message: &str) {
 
 /// `pocket static status` の表示用 (旧 Python 版の `status_report` と同じキー順)
 pub async fn status_report(publisher: &StaticPublisher) -> Result<Value> {
-    let mut report = Map::new();
-    report.insert("route".into(), Value::String(publisher.route_label()));
-    report.insert("bucket".into(), Value::String(publisher.bucket.clone()));
-    report.insert(
-        "key_prefix".into(),
-        Value::String(publisher.key_prefix().to_string()),
-    );
+    let mut report = status_head(publisher);
     report.insert(
         "map".into(),
         Value::String(publisher.map_file().display().to_string()),
@@ -978,7 +1086,64 @@ pub async fn status_report(publisher: &StaticPublisher) -> Result<Value> {
         }
     }
     let current = publisher.current().await?;
-    if let Some(current) = &current {
+    insert_current(&mut report, current.as_ref());
+    let in_sync = matches!((&current, &map_release), (Some(c), Some(m)) if &c.release == m);
+    report.insert("in_sync".into(), Value::Bool(in_sync));
+    Ok(Value::Object(report))
+}
+
+/// `pocket static status --map a --map b` の表示用。current が、指定した map のどれと一致するかを出す
+/// (route の設定の map は読まない)。読めない map はエラー。`matched_map` は一致した最初の map
+pub async fn status_report_for_maps(
+    publisher: &StaticPublisher,
+    maps: &[PathBuf],
+) -> Result<Value> {
+    let mut locals: Vec<(&PathBuf, StaticMap)> = Vec::new();
+    for path in maps {
+        locals.push((path, publisher.read_map_at(path)?));
+    }
+    let current = publisher.current().await?;
+    let current_release = current.as_ref().map(|c| c.release.as_str());
+    let mut report = status_head(publisher);
+    let mut matched: Option<String> = None;
+    let mut rows: Vec<Value> = Vec::new();
+    for (path, local) in &locals {
+        let release = local.release_id();
+        let is_current = current_release == Some(release.as_str());
+        if is_current && matched.is_none() {
+            matched = Some(path.display().to_string());
+        }
+        rows.push(json!({
+            "map": path.display().to_string(),
+            "release": release,
+            "entries": local.entries.len(),
+            "current": is_current,
+        }));
+    }
+    report.insert("maps".into(), Value::Array(rows));
+    insert_current(&mut report, current.as_ref());
+    let in_sync = matched.is_some();
+    report.insert(
+        "matched_map".into(),
+        matched.map(Value::String).unwrap_or(Value::Null),
+    );
+    report.insert("in_sync".into(), Value::Bool(in_sync));
+    Ok(Value::Object(report))
+}
+
+fn status_head(publisher: &StaticPublisher) -> Map<String, Value> {
+    let mut report = Map::new();
+    report.insert("route".into(), Value::String(publisher.route_label()));
+    report.insert("bucket".into(), Value::String(publisher.bucket.clone()));
+    report.insert(
+        "key_prefix".into(),
+        Value::String(publisher.key_prefix().to_string()),
+    );
+    report
+}
+
+fn insert_current(report: &mut Map<String, Value>, current: Option<&CurrentDocument>) {
+    if let Some(current) = current {
         report.insert(
             "current_release".into(),
             Value::String(current.release.clone()),
@@ -992,9 +1157,6 @@ pub async fn status_report(publisher: &StaticPublisher) -> Result<Value> {
                 .unwrap_or(Value::Null),
         );
     }
-    let in_sync = matches!((&current, &map_release), (Some(c), Some(m)) if &c.release == m);
-    report.insert("in_sync".into(), Value::Bool(in_sync));
-    Ok(Value::Object(report))
 }
 
 #[cfg(test)]

@@ -11,6 +11,14 @@
   （stack・ECR repository・log group。`--with-secrets` でその container だけの managed secret も）。
   CodeBuild・project 共有の secret・他の container は残ります。container を 1 つ外すときは、宣言を
   残したままこのコマンドで削除し、その後で宣言を外します（CLI リファレンスの「リソースの撤去手順」）。
+- `object_hash` の静的ファイルで、release を先に上げておき、配信する release を後から切り替えられるように
+  なりました（CLI リファレンスの「release を先に上げて、後から切り替える」）。
+  - `pocket static publish --map <file>`: ルートの設定の map の代わりに、指定した map を使います。
+    `--no-switch` を付けると、object と release 表だけを上げ、`current` を切り替えません。
+  - `pocket static switch --map <file>` / `--release <id>`: `current` を、上げ済みの release に切り替えます。
+    release 表と、表が参照する object が S3 にあることを確かめてから書き、並行する publish / switch が
+    `current` を書いていたら競合として止まります。
+  - `pocket static status --map <file>`（複数可）: `current` が、指定した map のどれと一致するかを JSON に出します。
 
 ### Changed
 - VPC 内の container が 1 つも無くても、`[rds]` / `[vpc]` を宣言に残せるようになりました

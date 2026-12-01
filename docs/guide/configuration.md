@@ -2433,6 +2433,8 @@ thumb/photo.webp	559aead0...	derived	H
 
 **map は git に commit してください。** release id は map の内容から決まり、`pocket static publish`（照合モード）は commit 済みの map とローカルを照合してから上げるので、**同じ map から publish した stage は同じ内容を配信します**（dev で確かめた release と同じものが prod に出る）。コマンドの使い方は [pocket static](cli.md#pocket-static) を参照してください。
 
+map は 1 ルートに複数持てます。`pocket static publish --map <file>` は設定の `map` の代わりにその file を使うので、版ごとの map を git に置き、release を先に上げておいて（`--no-switch`）、配信する release を `pocket static switch` で後から切り替えられます（[release を先に上げて、後から切り替える](cli.md#pocket-static)）。
+
 **S3 上の metadata**
 
 | key | 内容 |
@@ -2440,11 +2442,14 @@ thumb/photo.webp	559aead0...	derived	H
 | `.pocket/static/<cloudfront 名>/<route 名>/current` | 配信中の release id（runtime はこの ETag で更新を検知する） |
 | `.pocket/static/<cloudfront 名>/<route 名>/releases/<release id>.json.gz` | release 表（path → key） |
 
+`current` を書くのは `pocket static publish`（`--no-switch` を付けないとき）と `pocket static switch` だけです。release 表は publish のたびに増え、`current` が指していない release の表も残ります（`switch` の切り替え先になります）。
+
 bucket 直下の `.pocket/` は、どのルートの key prefix にも含まれない（ルートは prefix を要し、`origin_path = "/"` は使えない）ので CloudFront からは到達しません。
 
 !!! note "運用の注意"
     - **map から path を消さない**: runtime は常に最新の `current` を追います。map から path を消して publish すると、ロールバック中の古い app などがその path を解決できなくなります（`StaticPathNotFound`）。app が参照する path は map に残してください。
     - **旧 object は消しません**: 差し替え前の URL は前の内容を返し続けます。掃除は `pocket static purge`（配信を止める操作）で行い、参照されなくなった object だけを消す GC は後続の機能です。
+    - **purge した release へは switch できません**: purge は release 表を残して object を消すので、`pocket static switch` は object が無いことを検知して止まります。その release の map で publish し直してから切り替えてください。
     - deploy は `object_hash` のルートに触りません（`pocket deploy` の案内に `pocket static publish` を使う旨が出ます）。
 
 ### CloudFront 経由の API Gateway（Cookie 認証）

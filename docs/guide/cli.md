@@ -343,6 +343,11 @@ pocket static adopt --stage=dev --hash-generate
 # current の release と map の release の一致を表示
 pocket static status --stage=dev
 
+# current を切り替えずに release を上げ、後から切り替える
+pocket static publish --stage=dev --map releases/v2.map --no-switch
+pocket static switch --stage=dev --map releases/v2.map
+pocket static status --stage=dev --map releases/v1.map --map releases/v2.map
+
 # release が参照する object を全部消す（配信を止める操作）
 pocket static purge --stage=dev --dry-run
 ```
@@ -352,11 +357,17 @@ pocket static purge --stage=dev --dry-run
 | `hash generate` | `sources` を hash して map を書く。S3 には触らない |
 | `publish --hash-generate` | map を作り直してから publish する（dev 向け）。map が未 commit でもよい |
 | `publish` | **照合モード**（prod 向け）。commit 済みの map とローカルを照合し、hash のずれ・map に無いファイル・map にあってローカルにも S3 にも無い path はエラーで止まる。map が git で未 commit か作業ツリーと差があれば拒否する（`--allow-dirty` で通す） |
+| `publish --map <file>` | route の設定の map の代わりに、指定した map を使う（`--hash-generate` と併用すると、その file に map を書く）。map を版ごとに持つとき用 |
+| `publish --no-switch` | object と release 表だけを上げ、`current` を読まず・書かない。配信中の release は変わらない |
+| `switch --map <file>` / `switch --release <id>` | `current` を、上げ済みの release に切り替える（upload はしない）。下記「release を先に上げて、後から切り替える」 |
 | `adopt` | publish と同じだが、同じ prefix の平置き key（`<route prefix>/<path>`）と内容が一致する（ETag が MD5 で一致する）ファイルは upload せず server-side copy で hashed key を作る。`deploy_hash` / `content_hash` からの移行で host から上げ直さないため |
 | `purge` | release が参照する object を全部消す（`current` と release 表は残す） |
 | `status` | `current` の release id とローカル map の release id の一致を表示する |
+| `status --map <file>`（複数可） | `current` が、指定した map のどれと一致するかを表示する（設定の map は読まない） |
 
 共通オプション: `--name <cloudfront 名>` / `--route <ref か path_pattern>` で対象を絞る、`--jobs`（hash / upload の並列数、既定 8）。診断メッセージは stderr に出ます。stdout は `status` の JSON だけです。
+
+`--map` を付けたコマンドと `switch` は、対象のルートが 1 つに絞れている必要があります（`object_hash` のルートが 1 つだけなら指定不要。複数あれば `--name` / `--route` で絞る）。`--map` の相対 path は、コマンドを実行したディレクトリから解決します（pocket.toml の `map` は pocket.toml のディレクトリから）。
 
 **publish の動作**
 
@@ -364,7 +375,7 @@ pocket static purge --stage=dev --dry-run
 2. map と照合する（照合モード）か、map を書く（`--hash-generate`）
 3. ルートの key prefix 配下を一覧し、**無い key だけ**上げる。変更なしの再 publish は upload 0 件
 4. upload は `If-None-Match: *` + `ChecksumSHA256` 付き。同じ key が先にあれば内容を照合し、違えばエラー
-5. 全部上がってから release 表を書き、`current` を切り替える（publish 開始時点から `current` が変わっていれば競合として止める）
+5. 全部上がってから release 表を書き、`current` を切り替える（publish 開始時点から `current` が変わっていれば競合として止める）。`--no-switch` のときは release 表を書いて終わり、`current` には触らない
 
 !!! note "途中で止まっても再実行で続きから進みます"
     上げ終わった key は次回の一覧で除かれるので、初回の prod publish のように件数・容量が大きいときも、止まったら同じコマンドを再実行するだけで続きから進みます。`current` は全部上がってから切り替わるので、途中の状態が配信されることはありません。
@@ -373,6 +384,54 @@ pocket static purge --stage=dev --dry-run
 
 !!! note "既存 key の内容照合"
     `hashed = false` の source（名前に hash が無い）は、S3 に既にある key の内容を**必ず** HEAD で照合します（同じ名前で内容を変えた publish を止めるため）。`hashed = true` の key は名前に内容 hash が入っているので既定では存在確認だけで skip します。`--verify-existing` を付けると全件を照合します（件数分の HEAD が走ります）。
+
+**release を先に上げて、後から切り替える**
+
+同じ論理 path の中身を版ごとに差し替え、どの版を配信するかを後から選びたいとき（データの版と静的ファイルを連動して切り替える・切り戻す）は、map を版ごとに git に置き、release を先に上げておきます。
+
+```bash
+# 1. その版の sources が揃った状態で、その版の map を作って上げる (current はそのまま)
+pocket static publish --stage=dev --map releases/v2.map --hash-generate --no-switch
+git add releases/v2.map && git commit -m "static v2"
+
+# 2. 配信する release を切り替える
+pocket static switch --stage=dev --map releases/v2.map
+
+# 3. 切り戻す (map が手元にあれば --map、無ければ release id)
+pocket static switch --stage=dev --map releases/v1.map
+pocket static switch --stage=dev --release 0123456789abcdef
+
+# 4. current がどの map の release かを確かめる
+pocket static status --stage=dev --map releases/v1.map --map releases/v2.map
+```
+
+- **publish は、その版の sources が揃った状態で、その版の map を指定します。** 照合モード（`--hash-generate` なし）はローカルにあるファイルを map と照合するので、別の版の sources を置いたまま古い版の map を publish すると「map と違う」で止まります。ローカルに無いファイルは、S3 に key があれば通ります（今までの publish と同じ）。切り替え・切り戻しは、上げ済みの release の間で `switch` を使います
+- `switch` は upload をしません。**release 表と、表が参照する object が S3 に全部あること**を確かめてから `current` を書きます。release 表が無い（まだ publish していない）release と、object が無い（`purge` した後などの）release には切り替わらず、エラーで止まります（`current` は変わりません）。その release の map で publish し直してください
+- `switch` も publish と同じく、`current` を読んでから書くまでの間に別の publish / switch が `current` を書いていたら、競合として止まります
+- 切り替え先が今の `current` と同じ release なら、確認だけ行い、`current` は書きません（終了コード 0）
+- `--release` に渡す id は、publish / switch の表示か `status` の JSON（`maps[].release` / `current_release`）にある 16 桁の hex です。`--release` で切り替えた `current` には `map_sha256` が入りません（map が手元に無いため。配信には影響しません）
+- runtime は `current` の ETag の変化で release 表を読み直すので、切り替えに deploy は要りません
+- `switch` は確認プロンプトを出さず、map の git の commit 状態も見ません（上げ済みの release だけが対象のため）
+
+`status --map` の JSON（stdout）は次の形です。一致・不一致とも終了コードは 0 で、指定した map が読めないとき（無い・形式が違う・別ルートの map）だけエラーになります。
+
+```json
+{
+  "route": "web/static",
+  "bucket": "my-bucket",
+  "key_prefix": "static/",
+  "maps": [
+    { "map": "/path/to/releases/v1.map", "release": "0123456789abcdef", "entries": 120, "current": false },
+    { "map": "/path/to/releases/v2.map", "release": "fedcba9876543210", "entries": 121, "current": true }
+  ],
+  "current_release": "fedcba9876543210",
+  "published_at": "2026-12-01T00:00:00+00:00",
+  "matched_map": "/path/to/releases/v2.map",
+  "in_sync": true
+}
+```
+
+`in_sync` は「どれかの map が `current` と一致した」、`matched_map` は一致した map（複数が同じ内容なら指定順で最初のもの、無ければ `null`）です。まだ publish されていないルートでは `current_release` / `published_at` が出ません。`--map` を付けない `status` の JSON は今までと同じ形です。
 
 **host で実行する（prod）**
 

@@ -10,6 +10,7 @@ use std::io::{Read, Write};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
+use magic_pocket_rs::static_url::HASH_LEN;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
@@ -66,19 +67,36 @@ pub fn decode_release(data: &[u8]) -> Result<ReleaseDocument> {
     Ok(doc)
 }
 
-pub fn build_current_document(static_map: &StaticMap, published_at: &str) -> Value {
+/// `current` の本文。`map_sha256` は map が手元にあるとき (publish / `switch --map`) だけ書く
+/// (`switch --release` は map を持たないので項目ごと省く。読む側は `version` と `release` だけを見る)
+pub fn build_current_document(
+    release_id: &str,
+    map_sha256: Option<&str>,
+    published_at: &str,
+) -> Value {
     let mut doc = Map::new();
-    doc.insert(
-        "map_sha256".into(),
-        Value::String(static_map.content_sha256()),
-    );
+    if let Some(map_sha256) = map_sha256 {
+        doc.insert("map_sha256".into(), Value::String(map_sha256.to_string()));
+    }
     doc.insert(
         "published_at".into(),
         Value::String(published_at.to_string()),
     );
-    doc.insert("release".into(), Value::String(static_map.release_id()));
+    doc.insert("release".into(), Value::String(release_id.to_string()));
     doc.insert("version".into(), json!(RELEASE_VERSION));
     Value::Object(doc)
+}
+
+/// release id の形 (小文字 hex 16 桁 = map 本文の SHA-256 の先頭)。S3 の key に埋める前に確かめる
+pub fn check_release_id(release_id: &str) -> Result<()> {
+    let ok = release_id.len() == HASH_LEN
+        && release_id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !ok {
+        bail!("release id の形が違います: {release_id:?} (小文字の 16 進 {HASH_LEN} 桁)");
+    }
+    Ok(())
 }
 
 /// `json.dumps(sort_keys=True, indent=2) + "\n"` と同じ本文
@@ -181,7 +199,8 @@ mod tests {
     fn current_document_matches_python_layout() {
         let text = String::from_utf8(
             encode_current(&build_current_document(
-                &sample(),
+                &sample().release_id(),
+                Some(&sample().content_sha256()),
                 "2026-11-06T00:00:00+00:00",
             ))
             .unwrap(),
@@ -195,6 +214,43 @@ mod tests {
         assert_eq!(text, expected);
         let decoded = decode_current(text.as_bytes()).unwrap();
         assert_eq!(decoded.release, sample().release_id());
+    }
+
+    #[test]
+    fn current_document_without_map_sha256() {
+        let text = String::from_utf8(
+            encode_current(&build_current_document(
+                "0123456789abcdef",
+                None,
+                "2026-11-06T00:00:00+00:00",
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            text,
+            "{\n  \"published_at\": \"2026-11-06T00:00:00+00:00\",\n  \"release\": \"0123456789abcdef\",\n  \"version\": 1\n}\n"
+        );
+        assert_eq!(
+            decode_current(text.as_bytes()).unwrap().release,
+            "0123456789abcdef"
+        );
+    }
+
+    #[test]
+    fn release_id_shape() {
+        assert!(check_release_id("0123456789abcdef").is_ok());
+        assert!(check_release_id(&sample().release_id()).is_ok());
+        for bad in [
+            "",
+            "0123456789abcde",
+            "0123456789abcdef0",
+            "0123456789ABCDEF",
+            "0123456789abcdeg",
+            "../../../current",
+        ] {
+            assert!(check_release_id(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

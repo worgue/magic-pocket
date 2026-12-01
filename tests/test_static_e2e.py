@@ -86,16 +86,31 @@ class Project:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
 
-    def run(self, *args: str, stdin: str = "", env: dict | None = None):
-        return self.pocket_rs.run(self.root, "static", *args, stdin=stdin, env=env)
+    def run(
+        self,
+        *args: str,
+        stdin: str = "",
+        env: dict | None = None,
+        cwd: Path | None = None,
+    ):
+        return self.pocket_rs.run(
+            cwd or self.root, "static", *args, stdin=stdin, env=env
+        )
 
-    def ok(self, *args: str, env: dict | None = None):
-        res = self.run(*args, env=env)
+    def ok(self, *args: str, env: dict | None = None, cwd: Path | None = None):
+        res = self.run(*args, env=env, cwd=cwd)
         assert res.returncode == 0, res.stderr + res.stdout
         return res
 
-    def fail(self, *args: str, match: str, stdin: str = "", env: dict | None = None):
-        res = self.run(*args, stdin=stdin, env=env)
+    def fail(
+        self,
+        *args: str,
+        match: str,
+        stdin: str = "",
+        env: dict | None = None,
+        cwd: Path | None = None,
+    ):
+        res = self.run(*args, stdin=stdin, env=env, cwd=cwd)
         assert res.returncode != 0, res.stdout
         assert match in res.stderr, res.stderr
         return res
@@ -132,6 +147,11 @@ class Project:
         except self.s3.exceptions.NoSuchKey:
             return None
         return json.loads(res["Body"].read())
+
+    def current_raw(self) -> tuple[bytes, str]:
+        """current の本文と ETag (書き換わっていないことの確認用)。"""
+        res = self.s3.get_object(Bucket=BUCKET, Key=META + "current")
+        return res["Body"].read(), res["ETag"]
 
     def releases(self) -> dict[str, dict]:
         """release id → release 表 (decode 済み)。"""
@@ -562,3 +582,359 @@ def test_target_selection_and_stage_env(prj: Project):
     prj.fail(
         "status", "--route", "nope", match="route がありません (route nope)", env=env
     )
+
+
+# --- release を先に上げて、後から切り替える (--map / --no-switch / switch) ---
+
+A2_KEY = "static/img/a.%s.jpg" % _sha(b"A2")[:16]
+V2_MAP = "maps/v2.map"
+_UPLOADED = re.compile(
+    r"release (?P<release>[0-9a-f]{16}) を上げました \(upload (\d+),"
+)
+
+
+def _map_release(path: Path) -> str:
+    return StaticMap.loads(path.read_text(encoding="utf-8")).release_id
+
+
+@pytest.fixture
+def two_releases(prj: Project) -> tuple[Project, str, str]:
+    """release A (current) と、--no-switch で上げた release B (v2.map) がある状態。"""
+    prj.ok("publish", "--stage", STAGE, "--hash-generate")
+    release_a = prj.static_map().release_id
+    prj.write("data/img/a.jpg", b"A2")
+    prj.ok(
+        "publish", "--stage", STAGE, "--map", V2_MAP, "--hash-generate", "--no-switch"
+    )
+    release_b = _map_release(prj.root / V2_MAP)
+    assert release_a != release_b
+    return prj, release_a, release_b
+
+
+def test_no_switch_first_publish_leaves_current_absent(prj: Project):
+    res = prj.ok("publish", "--stage", STAGE, "--hash-generate", "--no-switch")
+    release_id = prj.static_map().release_id
+    m = _UPLOADED.search(res.stderr)
+    assert m and m.group("release") == release_id, res.stderr
+    assert "current は切り替えていません" in res.stderr
+    assert prj.current() is None
+    assert set(prj.releases()) == {release_id}
+    assert prj.content_keys() == {A_KEY, B_KEY, CHUNK_KEY}
+
+
+def test_no_switch_with_map_keeps_current_and_configured_map(prj: Project):
+    prj.ok("publish", "--stage", STAGE, "--hash-generate")
+    release_a = prj.static_map().release_id
+    current_before = prj.current_raw()
+    map_before = prj.map_file.read_bytes()
+    prj.write("data/img/a.jpg", b"A2")
+    prj.ok(
+        "publish", "--stage", STAGE, "--map", V2_MAP, "--hash-generate", "--no-switch"
+    )
+    release_b = _map_release(prj.root / V2_MAP)
+    assert prj.current_raw() == current_before  # 本文も ETag も A のまま
+    assert prj.current()["release"] == release_a  # type: ignore[index]
+    assert set(prj.releases()) == {release_a, release_b}
+    assert prj.releases()[release_b]["entries"]["img/a.jpg"] == A2_KEY.removeprefix(
+        "static/"
+    )
+    prj.assert_object(A2_KEY, b"A2", IMMUTABLE)
+    assert prj.content_keys() == {A_KEY, A2_KEY, B_KEY, CHUNK_KEY}
+    assert prj.map_file.read_bytes() == map_before  # 設定の map は書き換えない
+
+
+def test_map_option_verify_mode_checks_git_state(two_releases):
+    prj, _, release_b = two_releases
+    current_before = prj.current_raw()
+    v2 = prj.root / V2_MAP
+    args = ("publish", "--stage", STAGE, "--no-switch", "--map")
+    # 未 commit の map は拒否、--allow-dirty で通る
+    prj.fail(*args, V2_MAP, match="untracked")
+    prj.ok(*args, V2_MAP, "--allow-dirty")
+    _git(prj.root, "add", "maps")
+    _git(prj.root, "commit", "-q", "-m", "v2")
+    # 下位 dir から相対 path で指定しても、同じ map の commit 状態を見る
+    sub = prj.root / "data"
+    res = prj.ok(*args, "../" + V2_MAP, cwd=sub)
+    m = _UPLOADED.search(res.stderr)
+    assert m and m.group("release") == release_b, res.stderr
+    committed = v2.read_text()
+    v2.write_text(committed + "extra.txt\t%s\tdata\tH\n" % ("c" * 64))
+    prj.fail(*args, "../" + V2_MAP, match="commit 済みの内容と違います", cwd=sub)
+    v2.write_text(committed)
+    (prj.root / "maps/v3.map").write_text(committed)
+    prj.fail(*args, "../maps/v3.map", match="untracked", cwd=sub)
+    # 別 route の map は拒否
+    v2.write_text(committed.replace("# route: web/static", "# route: web/other"))
+    prj.fail(*args, V2_MAP, "--allow-dirty", match="route web/other の map")
+    assert prj.current_raw() == current_before
+
+
+def test_map_option_outside_git_continues(prj: Project, tmp_path: Path):
+    """git の外にある map は、commit 状態を確かめられない旨を出して続ける"""
+    outside = tmp_path / "outside" / "v1.map"
+    prj.ok("publish", "--stage", STAGE, "--map", str(outside), "--hash-generate")
+    res = prj.ok("publish", "--stage", STAGE, "--map", str(outside))
+    assert "map の commit 状態を確認できません" in res.stderr
+    assert prj.current()["release"] == _map_release(outside)  # type: ignore[index]
+    assert not prj.map_file.exists()
+
+
+def test_switch_by_map_and_by_release(two_releases):
+    prj, release_a, release_b = two_releases
+    keys_before = prj.keys()
+    res = prj.ok("switch", "--stage", STAGE, "--map", V2_MAP)
+    assert "current を %s → %s に切り替えました" % (release_a, release_b) in res.stderr
+    current = prj.current()
+    assert current is not None
+    assert current["release"] == release_b
+    assert current["map_sha256"] == _sha((prj.root / V2_MAP).read_bytes())
+    assert set(current) == {"version", "release", "map_sha256", "published_at"}
+    # release id で戻す (map が手元に無くてもよい)。map_sha256 は書かない
+    res = prj.ok("switch", "--stage", STAGE, "--release", release_a)
+    assert "current を %s → %s に切り替えました" % (release_b, release_a) in res.stderr
+    current = prj.current()
+    assert current is not None
+    assert current["release"] == release_a
+    assert set(current) == {"version", "release", "published_at"}
+    # 同じ release への switch は current を書かない
+    before = prj.current_raw()
+    res = prj.ok("switch", "--stage", STAGE, "--release", release_a)
+    assert "既に current です" in res.stderr
+    assert prj.current_raw() == before
+    assert prj.keys() == keys_before  # switch は current 以外を書かない
+
+
+def test_switch_without_current_creates_it(prj: Project):
+    prj.ok("publish", "--stage", STAGE, "--hash-generate", "--no-switch")
+    release_id = prj.static_map().release_id
+    res = prj.ok("switch", "--stage", STAGE, "--release", release_id)
+    assert "current を 無し → %s に切り替えました" % release_id in res.stderr
+    assert prj.current()["release"] == release_id  # type: ignore[index]
+
+
+def test_switch_rejects_unknown_release_and_bad_arguments(two_releases):
+    prj, _, release_b = two_releases
+    before = prj.current_raw()
+    prj.fail(
+        "switch",
+        "--stage",
+        STAGE,
+        "--release",
+        "0" * 16,
+        match="release %s の release 表が S3 にありません" % ("0" * 16),
+    )
+    # 上げていない map (release 表が無い) も同じ
+    prj.write("data/img/a.jpg", b"A3")
+    prj.ok("hash", "generate", "--stage", STAGE)
+    prj.fail(
+        "switch",
+        "--stage",
+        STAGE,
+        "--map",
+        "pocket_static/web-static.map",
+        match="release 表が S3 にありません",
+    )
+    for bad in ["xyz", release_b.upper() + "G", release_b[:15], "../current"]:
+        prj.fail(
+            "switch", "--stage", STAGE, "--release", bad, match="release id の形が"
+        )
+    prj.fail(
+        "switch",
+        "--stage",
+        STAGE,
+        "--map",
+        V2_MAP,
+        "--release",
+        release_b,
+        match="cannot be used with",
+    )
+    prj.fail("switch", "--stage", STAGE, match="--map <FILE>")
+    prj.fail(
+        "switch",
+        "--stage",
+        STAGE,
+        "--map",
+        "maps/none.map",
+        match="map ファイルがありません",
+    )
+    assert prj.current_raw() == before
+
+
+def test_switch_after_purge_is_rejected(two_releases):
+    """purge 後は release 表だけが残る。object の無い release へは切り替えない"""
+    prj, release_a, release_b = two_releases
+    prj.ok("purge", "--stage", STAGE, "-y")
+    before = prj.current_raw()
+    # 今の current と同じ release でも、確認を飛ばして成功にしない
+    res = prj.fail(
+        "switch",
+        "--stage",
+        STAGE,
+        "--release",
+        release_a,
+        match="参照する object が S3 にありません (3 件",
+    )
+    assert A_KEY in res.stderr
+    prj.fail(
+        "switch",
+        "--stage",
+        STAGE,
+        "--release",
+        release_b,
+        match="参照する object が S3 にありません (3 件",
+    )
+    assert prj.current_raw() == before
+
+
+RIVAL_CURRENT = b'{"version": 1, "release": "ffffffffffffffff"}'
+CONFLICT = "別の publish / switch が同じ route の current を更新しました"
+
+
+@pytest.fixture
+def rival_writes_current(monkeypatch):
+    """current への条件付き PUT が届いた時点で、先に別の本文を current に書く。
+
+    並行する publish / switch が、こちらが current を読んだ後・書く前に切り替えた状態を
+    作る (moto server は同じ process の thread で動くので、応答 class を包める)。
+    戻り値の list に、割り込んだ回数ぶんの条件 header を積む。
+    """
+    from moto.s3.responses import S3Response
+
+    original = S3Response.put_object
+    seen: list[str] = []
+
+    def put_object(self):
+        conditional = [h for h in ("If-Match", "If-None-Match") if self.headers.get(h)]
+        if self.parse_key_name() == META + "current" and conditional and not seen:
+            seen.extend(conditional)
+            self.backend.put_object(self.bucket_name, META + "current", RIVAL_CURRENT)
+        return original(self)
+
+    monkeypatch.setattr(S3Response, "put_object", put_object)
+    return seen
+
+
+def test_switch_conflict_when_current_changes_concurrently(
+    two_releases, rival_writes_current
+):
+    prj, _, release_b = two_releases
+    prj.fail("switch", "--stage", STAGE, "--release", release_b, match=CONFLICT)
+    assert rival_writes_current == ["If-Match"]
+    assert prj.current_raw()[0] == RIVAL_CURRENT  # 先に書いた側の current のまま
+
+
+def test_switch_conflict_when_current_is_created_concurrently(
+    prj: Project, rival_writes_current
+):
+    prj.ok("publish", "--stage", STAGE, "--hash-generate", "--no-switch")
+    assert rival_writes_current == []  # 切り替えない publish は current に PUT しない
+    prj.fail(
+        "switch",
+        "--stage",
+        STAGE,
+        "--release",
+        prj.static_map().release_id,
+        match=CONFLICT,
+    )
+    assert rival_writes_current == ["If-None-Match"]
+    assert prj.current_raw()[0] == RIVAL_CURRENT
+
+
+def test_publish_conflict_when_current_changes_concurrently(
+    prj: Project, rival_writes_current
+):
+    prj.s3.put_object(Bucket=BUCKET, Key=META + "current", Body=b"{}")
+    prj.fail("publish", "--stage", STAGE, "--hash-generate", match=CONFLICT)
+    assert rival_writes_current == ["If-Match"]
+    assert prj.current_raw()[0] == RIVAL_CURRENT
+
+
+def _status_maps(res: subprocess.CompletedProcess[str], root: Path) -> dict:
+    report = json.loads(res.stdout.replace(str(root), "<root>"))
+    report.pop("published_at", None)
+    return report
+
+
+def test_status_with_maps(prj: Project):
+    v1, v2 = "<root>/pocket_static/web-static.map", "<root>/" + V2_MAP
+    args = ("status", "--stage", STAGE, "--map", "pocket_static/web-static.map")
+    base = {"route": "web/static", "bucket": BUCKET, "key_prefix": "static/"}
+    prj.ok("hash", "generate", "--stage", STAGE)
+    release_a = prj.static_map().release_id
+    row_a = {"map": v1, "release": release_a, "entries": 3}
+    # current が無い
+    res = prj.ok(*args)
+    assert "まだ publish されていません" in res.stderr
+    assert _status_maps(res, prj.root) == {
+        **base,
+        "maps": [{**row_a, "current": False}],
+        "matched_map": None,
+        "in_sync": False,
+    }
+    prj.ok("publish", "--stage", STAGE, "--allow-dirty")
+    prj.write("data/img/a.jpg", b"A2")
+    prj.ok(
+        "publish", "--stage", STAGE, "--map", V2_MAP, "--hash-generate", "--no-switch"
+    )
+    release_b = _map_release(prj.root / V2_MAP)
+    row_b = {"map": v2, "release": release_b, "entries": 3}
+    # 一致する map がある (current = A)
+    res = prj.ok(*args, "--map", V2_MAP)
+    assert "current は %s と一致しています" % (
+        prj.root / "pocket_static/web-static.map"
+    ) in (res.stderr)
+    assert _status_maps(res, prj.root) == {
+        **base,
+        "maps": [{**row_a, "current": True}, {**row_b, "current": False}],
+        "current_release": release_a,
+        "matched_map": v1,
+        "in_sync": True,
+    }
+    prj.ok("switch", "--stage", STAGE, "--map", V2_MAP)
+    res = prj.ok(*args, "--map", V2_MAP)
+    assert _status_maps(res, prj.root)["matched_map"] == v2
+    # 一致する map が無い (exit 0 のまま)
+    res = prj.ok(*args)
+    assert (
+        "current (%s) は指定した map のどれとも一致しません" % release_b in res.stderr
+    )
+    assert _status_maps(res, prj.root) == {
+        **base,
+        "maps": [{**row_a, "current": False}],
+        "current_release": release_b,
+        "matched_map": None,
+        "in_sync": False,
+    }
+    # 読めない map はエラー
+    prj.fail(*args, "--map", "maps/none.map", match="map ファイルがありません")
+    (prj.root / "maps/bad.map").write_text("not a map\n")
+    prj.fail(*args, "--map", "maps/bad.map", match="map の形式が違います")
+
+
+def test_map_and_switch_need_single_route(prj: Project):
+    toml = prj.root / "pocket.toml"
+    toml.write_text(
+        toml.read_text(encoding="utf-8") + "\n[[cloudfront.web.routes]]\n"
+        'path_pattern = "/assets/*"\nref = "assets"\nversioning = "object_hash"\n'
+        'sources = [\n    { name = "assets", dir = "assets" },\n]\n',
+        encoding="utf-8",
+    )
+    prj.write("assets/c.txt", b"C")
+    narrow = "route を 1 つに絞って指定してください"
+    publish = ("publish", "--stage", STAGE, "--hash-generate", "--no-switch", "--map")
+    prj.fail(*publish, V2_MAP, match="--map は " + narrow)
+    prj.fail("status", "--stage", STAGE, "--map", V2_MAP, match="--map は " + narrow)
+    res = prj.fail(
+        "switch", "--stage", STAGE, "--release", "0" * 16, match="switch は " + narrow
+    )
+    assert "web/static, web/assets" in res.stderr
+    assert prj.keys() == set()
+    assert not (prj.root / V2_MAP).exists()
+    # 絞れば通る
+    prj.ok(*publish, V2_MAP, "--route", "static")
+    release_id = _map_release(prj.root / V2_MAP)
+    prj.ok("switch", "--stage", STAGE, "--route", "static", "--map", V2_MAP)
+    assert prj.current()["release"] == release_id  # type: ignore[index]
+    res = prj.ok("status", "--stage", STAGE, "--route", "static", "--map", V2_MAP)
+    assert json.loads(res.stdout)["in_sync"] is True

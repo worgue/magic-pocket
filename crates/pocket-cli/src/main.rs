@@ -21,14 +21,14 @@ mod status;
 mod waf;
 
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{bail, Result};
 use clap::{Args, Parser, Subcommand};
 use magic_pocket_rs::config::{find_toml_path, load_static_config_from_path};
 
-use crate::publisher::{status_report, PublishOptions, StaticPublisher};
+use crate::publisher::{status_report, status_report_for_maps, PublishOptions, StaticPublisher};
 
 #[derive(Parser)]
 #[command(name = "pocket", version, about = "magic-pocket の CLI")]
@@ -228,6 +228,32 @@ enum StaticCommand {
         /// S3 に既にある key も HEAD で内容を照合する (既定は hash 付き名は skip)
         #[arg(long)]
         verify_existing: bool,
+        /// route の設定の map の代わりに使う map (相対 path は実行した dir から。route を 1 つに絞る)
+        #[arg(long, value_name = "FILE")]
+        map: Option<PathBuf>,
+        /// object と release 表だけを上げ、current を切り替えない (切り替えは `static switch`)
+        #[arg(long)]
+        no_switch: bool,
+    },
+    /// current を、上げ済みの release に切り替える (upload はしない)
+    ///
+    /// 切り替え先は map (`--map`) か release id (`--release`) で指定する。release 表と、表が
+    /// 参照する object が S3 にあることを確かめてから current を書く。並行する publish /
+    /// switch が current を書いていたら競合として止まる
+    Switch {
+        #[command(flatten)]
+        target: Target,
+        /// 切り替え先の release の map (相対 path は実行した dir から)
+        #[arg(
+            long,
+            value_name = "FILE",
+            conflicts_with = "release",
+            required_unless_present = "release"
+        )]
+        map: Option<PathBuf>,
+        /// 切り替え先の release id (16 桁の hex。map が手元に無いときの切り戻し用)
+        #[arg(long, value_name = "ID")]
+        release: Option<String>,
     },
     /// 既存の平置き key (同じ prefix の path そのまま) から hashed key を copy で作る
     ///
@@ -268,6 +294,9 @@ enum StaticCommand {
     Status {
         #[command(flatten)]
         target: Target,
+        /// 設定の map の代わりに current と比べる map (複数可。route を 1 つに絞る)
+        #[arg(long, value_name = "FILE")]
+        map: Vec<PathBuf>,
     },
 }
 
@@ -296,7 +325,7 @@ async fn s3_client(region: &str) -> aws_sdk_s3::Client {
     aws_sdk_s3::Client::from_conf(builder.build())
 }
 
-async fn get_publishers(target: &Target, jobs: usize) -> Result<Vec<Arc<StaticPublisher>>> {
+async fn get_publishers(target: &Target, jobs: usize) -> Result<Vec<StaticPublisher>> {
     let toml_path = find_toml_path()?;
     let config = load_static_config_from_path(&toml_path, &target.stage)?;
     if config.cloudfront_names.is_empty() {
@@ -323,13 +352,13 @@ async fn get_publishers(target: &Target, jobs: usize) -> Result<Vec<Arc<StaticPu
                 continue;
             }
         }
-        publishers.push(Arc::new(StaticPublisher::new(
+        publishers.push(StaticPublisher::new(
             route,
             bucket.clone(),
             base_dir.clone(),
             jobs,
             s3.clone(),
-        )));
+        ));
     }
     if publishers.is_empty() {
         bail!(
@@ -342,6 +371,27 @@ async fn get_publishers(target: &Target, jobs: usize) -> Result<Vec<Arc<StaticPu
         );
     }
     Ok(publishers)
+}
+
+/// map や release を名指しするコマンド用: 対象の route がちょうど 1 つであることを確かめて返す
+/// (`what` はエラー文の主語。`--map` / `switch`)
+fn single_publisher(mut publishers: Vec<StaticPublisher>, what: &str) -> Result<StaticPublisher> {
+    if publishers.len() != 1 {
+        bail!(
+            "{what} は route を 1 つに絞って指定してください (--name / --route)。対象: {}",
+            publishers
+                .iter()
+                .map(|p| p.route_label())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    Ok(publishers.remove(0))
+}
+
+/// `--map` の path を、コマンドを実行した dir からの絶対 path にする
+fn absolute_map_path(path: &Path) -> Result<PathBuf> {
+    Ok(std::env::current_dir()?.join(path))
 }
 
 /// `pocket settings`: runtime の `pocket.settings` と同じ JSON (マスク済み、indent 2)
@@ -447,16 +497,42 @@ async fn run(cli: Cli) -> Result<()> {
             hash_generate,
             allow_dirty,
             verify_existing,
+            map,
+            no_switch,
         } => {
-            for publisher in get_publishers(&target, jobs.jobs).await? {
-                publisher
+            let mut publishers = get_publishers(&target, jobs.jobs).await?;
+            if let Some(map) = &map {
+                let mut publisher = single_publisher(publishers, "--map")?;
+                publisher.map_override = Some(absolute_map_path(map)?);
+                publishers = vec![publisher];
+            }
+            for publisher in publishers {
+                Arc::new(publisher)
                     .publish(PublishOptions {
                         hash_generate,
                         allow_dirty,
                         adopt: false,
                         verify_existing,
+                        switch: !no_switch,
                     })
                     .await?;
+            }
+        }
+        StaticCommand::Switch {
+            target,
+            map,
+            release,
+        } => {
+            let publisher = single_publisher(get_publishers(&target, 8).await?, "switch")?;
+            match (map, release) {
+                (Some(map), _) => {
+                    let static_map = publisher.read_map_at(&absolute_map_path(&map)?)?;
+                    publisher
+                        .switch(&static_map.release_id(), Some(&static_map.content_sha256()))
+                        .await?;
+                }
+                (None, Some(release)) => publisher.switch(&release, None).await?,
+                (None, None) => bail!("--map か --release を指定してください"),
             }
         }
         StaticCommand::Adopt {
@@ -466,12 +542,13 @@ async fn run(cli: Cli) -> Result<()> {
             allow_dirty,
         } => {
             for publisher in get_publishers(&target, jobs.jobs).await? {
-                publisher
+                Arc::new(publisher)
                     .publish(PublishOptions {
                         hash_generate,
                         allow_dirty,
                         adopt: true,
                         verify_existing: false,
+                        switch: true,
                     })
                     .await?;
             }
@@ -499,7 +576,7 @@ async fn run(cli: Cli) -> Result<()> {
             yes,
         } => {
             let publishers = get_publishers(&target, 8).await?;
-            let mut targets: Vec<(Arc<StaticPublisher>, Vec<String>)> = Vec::new();
+            let mut targets: Vec<(StaticPublisher, Vec<String>)> = Vec::new();
             for publisher in publishers {
                 let keys = publisher.purge(true).await?;
                 eprintln!("[{}] 削除対象 {} 件", publisher.route_label(), keys.len());
@@ -530,7 +607,26 @@ async fn run(cli: Cli) -> Result<()> {
             }
             eprintln!("{total} 件を削除しました");
         }
-        StaticCommand::Status { target } => {
+        StaticCommand::Status { target, map } if !map.is_empty() => {
+            let publisher = single_publisher(get_publishers(&target, 8).await?, "--map")?;
+            let maps = map
+                .iter()
+                .map(|m| absolute_map_path(m))
+                .collect::<Result<Vec<_>>>()?;
+            let report = status_report_for_maps(&publisher, &maps).await?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            let label = publisher.route_label();
+            if let Some(matched) = report["matched_map"].as_str() {
+                eprintln!("[{label}] current は {matched} と一致しています");
+            } else if let Some(current) = report.get("current_release").and_then(|v| v.as_str()) {
+                publisher::warn(&format!(
+                    "[{label}] current ({current}) は指定した map のどれとも一致しません"
+                ));
+            } else {
+                publisher::warn(&format!("[{label}] まだ publish されていません"));
+            }
+        }
+        StaticCommand::Status { target, .. } => {
             for publisher in get_publishers(&target, 8).await? {
                 let report = status_report(&publisher).await?;
                 println!("{}", serde_json::to_string_pretty(&report)?);
