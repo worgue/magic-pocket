@@ -243,12 +243,14 @@ container を 1 つだけ外す場合（`main` は外す container 名、`live` 
    scheduler）・ECR repository・log group だけを消します。CodeBuild・project 共有の secret・
    他の container は残ります。その container だけの managed secret も消すときは
    `--with-secrets` を付けます。
+   外部の VPC（`manage = false`）を使う最後の container だったときは、VPC の stack に付けた
+   consumer タグも外します。
 3. AWS 上で削除を確認した後に、`[container.main]` の宣言を外して deploy します。
 
 消した container が VPC 内の最後の container で、RDS と VPC も使わなくなるときは、続けて
 下の手順 2 以降を実行します。VPC 内の container が 1 つも無くなっても、`[rds]` / `[vpc]` は
-宣言に残せます（読み込みのたびに警告が出ます。この状態の deploy は、在る RDS には触らず、
-RDS を新しく作ることもしません）。
+宣言に残せます（読み込みのたびに警告が出ます。この状態の deploy は、在る RDS を今までどおり
+扱い（宣言との差分があれば更新します）、RDS を新しく作ることはしません）。
 
 RDS と VPC を使わなくなる場合:
 
@@ -261,7 +263,8 @@ RDS と VPC を使わなくなる場合:
 3. `pocket resource rds destroy --stage=live` で RDS を削除します。RDS 用の backup plan /
    selection も一緒に削除します（recovery point・vault・サービスロールは残ります）。
    `[backup.rds]` を先に外していると backup の権限が無く、plan を消せなかった旨の警告が
-   出ます。そのときは警告に出た plan を AWS Backup で削除してください。
+   出ます。そのときは `[backup.rds]` を宣言に戻して権限を付け直し、同じコマンドを再実行するか
+   （cluster が既に無くても plan を削除します）、警告に出た plan を AWS Backup で削除してください。
    最終スナップショットは残るため、その保持・削除は別途管理してください。
 4. `pocket resource vpc destroy --stage=live` で VPC を削除します。
    他の consumer がある共有 VPC は削除できません。Lambda / RDS の ENI 解放には

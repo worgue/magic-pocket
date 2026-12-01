@@ -387,20 +387,21 @@ pub async fn rds_destroy(stage: &str, sink: &mut dyn Sink) -> Result<()> {
     let status = AwsEvaluator::new(&context, sdk.clone())
         .status(&Resource::Rds(rds), sink)
         .await?;
-    if status == ResourceStatus::NoExist {
-        sink.info("RDS cluster does not exist.");
-        return Ok(());
+    let exists = status != ResourceStatus::NoExist;
+    if exists {
+        confirm(
+            &format!(
+                "RDS Aurora クラスター '{}' を削除しますか？ \
+                 (RDS 用の backup plan / selection も削除します)",
+                rds.cluster_identifier
+            ),
+            false,
+        )?;
     }
-    confirm(
-        &format!(
-            "RDS Aurora クラスター '{}' を削除しますか？ \
-             (RDS 用の backup plan / selection も削除します)",
-            rds.cluster_identifier
-        ),
-        false,
-    )?;
     // plan / selection は cluster より先に消す (`pocket destroy` と同じ順)。recovery point と
-    // vault、DSQL の plan と共有するサービスロールは残す
+    // vault、DSQL の plan と共有するサービスロールは残す。cluster が既に無いときも消す
+    // (権限が無くて plan を消せなかった後の再実行・plan を消さなかった版で cluster を
+    // 消した後に、残った plan を片付けられるようにする)
     if let Some(backup) = context.backup.as_ref() {
         let api = AwsBackup {
             sdk: &sdk,
@@ -409,6 +410,10 @@ pub async fn rds_destroy(stage: &str, sink: &mut dyn Sink) -> Result<()> {
         BackupDeploy { api: &api }
             .delete_rds_plans(backup, sink)
             .await?;
+    }
+    if !exists {
+        sink.info("RDS cluster does not exist.");
+        return Ok(());
     }
     let (aws, stacks, values) = rds_env(&sdk, &rds.region);
     rds_deploy(&aws, &stacks, &values).delete(rds, sink).await?;

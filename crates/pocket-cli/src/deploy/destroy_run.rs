@@ -155,6 +155,26 @@ fn stage_vpcs(ctx: &Context) -> Vec<&VpcContext> {
     vpcs
 }
 
+/// `name` の container が外部の VPC (manage = false) を使っていて、同じ VPC を使う container も
+/// `[rds]` も他に無いとき、その VPC (この container を消すと、project はその VPC を使わなくなる)
+fn last_external_vpc<'a>(ctx: &'a Context, name: &str) -> Option<&'a VpcContext> {
+    let vpc = ctx.container.get(name)?.vpc.as_ref()?;
+    if vpc.manage {
+        return None;
+    }
+    let others = ctx
+        .container
+        .iter()
+        .filter(|(other, _)| other.as_str() != name)
+        .filter_map(|(_, c)| c.vpc.as_ref())
+        .chain(ctx.rds.as_ref().and_then(|rds| rds.vpc.as_ref()));
+    let mut others = others;
+    if others.any(|other| other.name == vpc.name) {
+        return None;
+    }
+    Some(vpc)
+}
+
 /// この VPC を使っている project (stack の `pocket:consumer:<slug>` のタグ)
 fn consumers(description: Option<&StackDescription>) -> Vec<String> {
     description
@@ -371,6 +391,16 @@ impl AwsDestroy {
         let wait = destroy::container_delete_wait();
         destroy::destroy_container(c, &stacks, &repos, wait, sink).await?;
         self.delete_container_log_groups(c, sink).await?;
+        // 外部の VPC を使う最後の container だったら、consumer の印を外す (残すと、VPC の
+        // 持ち主が VPC を消せない。宣言を外した後は stage 全体の destroy からも見えなくなる)
+        if let Some(vpc) = last_external_vpc(&self.ctx, name) {
+            let stack = vpc_stack::stack_name(vpc);
+            let description = stacks.describe(&vpc.region, &stack).await?;
+            if cfn_status(description.as_ref())? != ResourceStatus::NoExist {
+                self.untag_external_vpc(vpc, description.as_ref(), sink)
+                    .await?;
+            }
+        }
         if !with_secrets {
             return Ok(());
         }
@@ -392,6 +422,33 @@ impl AwsDestroy {
         Ok(())
     }
 
+    /// 外部の VPC (manage = false) の stack から、この project が使っている印
+    /// (`pocket:consumer:<slug>` のタグ) を外す
+    async fn untag_external_vpc(
+        &self,
+        vpc: &VpcContext,
+        description: Option<&StackDescription>,
+        sink: &mut dyn Sink,
+    ) -> Result<()> {
+        let Some(arn) = description
+            .map(|d| d.stack_id.as_str())
+            .filter(|arn| !arn.is_empty())
+        else {
+            return Ok(());
+        };
+        let slug = format!("{}-{}", self.ctx.stage, self.ctx.project_name);
+        let config = regional_config(&self.sdk, &vpc.region);
+        aws_sdk_resourcegroupstagging::Client::new(&config)
+            .untag_resources()
+            .resource_arn_list(arn)
+            .tag_keys(format!("pocket:consumer:{slug}"))
+            .send()
+            .await
+            .map_err(|e| sdk_error("tagging untag_resources", &e))?;
+        sink.log("外部 VPC の consumer タグを削除しました。");
+        Ok(())
+    }
+
     async fn destroy_vpc(&self, sink: &mut dyn Sink) -> Result<()> {
         let sdk = &self.sdk;
         let stacks = AwsStacks { sdk };
@@ -402,18 +459,9 @@ impl AwsDestroy {
             let stack_exists = cfn_status(description.as_ref())? != ResourceStatus::NoExist;
             if !vpc.manage {
                 // 外部の VPC: この project が使っている印 (タグ) だけを外す
-                let arn = description.as_ref().map(|d| d.stack_id.as_str());
-                if let Some(arn) = arn.filter(|arn| stack_exists && !arn.is_empty()) {
-                    let slug = format!("{}-{}", self.ctx.stage, self.ctx.project_name);
-                    let config = regional_config(sdk, &vpc.region);
-                    aws_sdk_resourcegroupstagging::Client::new(&config)
-                        .untag_resources()
-                        .resource_arn_list(arn)
-                        .tag_keys(format!("pocket:consumer:{slug}"))
-                        .send()
-                        .await
-                        .map_err(|e| sdk_error("tagging untag_resources", &e))?;
-                    sink.log("外部 VPC の consumer タグを削除しました。");
+                if stack_exists {
+                    self.untag_external_vpc(vpc, description.as_ref(), sink)
+                        .await?;
                 }
                 continue;
             }
@@ -789,5 +837,35 @@ mod tests {
         assert_eq!(alone, with_container);
         ctx.rds = None;
         assert!(stage_vpcs(&ctx).is_empty());
+    }
+    #[test]
+    fn test_last_external_vpc_only_when_nothing_else_uses_it() {
+        // 外部の VPC を container と [rds] が使う: container を消しても RDS が使い続ける
+        let ctx = vector_context("toml/rds_external_vpc.dev");
+        let name = ctx.container.keys().next().unwrap().clone();
+        let vpc = ctx.container.get(&name).unwrap().vpc.clone().expect("vpc");
+        assert!(!vpc.manage);
+        assert!(last_external_vpc(&ctx, &name).is_none());
+
+        // RDS が無ければ、最後の利用者
+        let mut alone = ctx.clone();
+        alone.rds = None;
+        let last = last_external_vpc(&alone, &name).expect("最後の利用者");
+        assert_eq!(last.name, vpc.name);
+
+        // 同じ VPC を使う container が他にあれば外さない
+        let mut two = alone.clone();
+        let mut other = two.container.get(&name).unwrap().clone();
+        other.name = "other".to_string();
+        two.container.insert("other", other);
+        assert!(last_external_vpc(&two, &name).is_none());
+
+        // pocket が管理する VPC・VPC を使わない container・宣言に無い名前は対象外
+        let managed = vector_context("toml/rds.dev");
+        let name = managed.container.keys().next().unwrap().clone();
+        let mut managed_alone = managed.clone();
+        managed_alone.rds = None;
+        assert!(last_external_vpc(&managed_alone, &name).is_none());
+        assert!(last_external_vpc(&alone, "nope").is_none());
     }
 }

@@ -16,9 +16,9 @@
 - VPC 内の container が 1 つも無くても、`[rds]` / `[vpc]` を宣言に残せるようになりました
   （今までは `rds requires container with VPC` の設定エラー）。container を外した後に
   `pocket resource rds destroy` / `vpc destroy` で撤去できます。この状態では読み込みのたびに警告が出て、
-  deploy は RDS を新しく作りません（在る RDS には触りません）。
+  deploy は RDS を新しく作りません（在る RDS は今までどおり扱い、宣言との差分があれば更新します）。
 - `pocket resource rds destroy` が、RDS 用の backup plan / selection も削除するようになりました
-  （recovery point・vault・サービスロールは残ります）。
+  （recovery point・vault・サービスロールは残ります。cluster が既に無いときも、残っている plan を削除します）。
 - `pocket destroy` が、VPC 内の container が無い宣言でも `[rds]` の VPC を削除対象に含めるようになりました。
 
 ## [0.50.0](https://github.com/worgue/magic-pocket/releases/tag/0.50.0) - 2026-11-30
