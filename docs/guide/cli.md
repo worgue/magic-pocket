@@ -408,7 +408,7 @@ pocket static status --stage=dev --map releases/v1.map --map releases/v2.map
 - **publish は、その版の sources が揃った状態で、その版の map を指定します。** 照合モード（`--hash-generate` なし）はローカルにあるファイルを map と照合するので、別の版の sources を置いたまま古い版の map を publish すると「map と違う」で止まります。ローカルに無いファイルは、S3 に key があれば通ります（今までの publish と同じ）。切り替え・切り戻しは、上げ済みの release の間で `switch` を使います
 - `switch` は upload をしません。**release 表と、表が参照する object が S3 に全部あること**を確かめてから `current` を書きます。release 表が無い（まだ publish していない）release と、object が無い（`purge` した後などの）release には切り替わらず、エラーで止まります（`current` は変わりません）。その release の map で publish し直してください
 - `switch` も publish と同じく、`current` を読んでから書くまでの間に別の publish / switch が `current` を書いていたら、競合として止まります
-- 切り替え先が今の `current` と同じ release なら、確認だけ行い、`current` は書きません（終了コード 0）
+- 切り替え先が今の `current` と同じ release なら、確認だけ行い、`current` は書きません（終了コード 0）。確認の間に別の publish / switch が `current` を書いていたら、このときも競合として止まります
 - `--release` に渡す id は、publish / switch の表示か `status` の JSON（`maps[].release` / `current_release`）にある 16 桁の hex です。`--release` で切り替えた `current` には `map_sha256` が入りません（map が手元に無いため。配信には影響しません）
 - runtime は `current` の ETag の変化で release 表を読み直すので、切り替えに deploy は要りません
 - `switch` は確認プロンプトを出さず、map の git の commit 状態も見ません（上げ済みの release だけが対象のため）

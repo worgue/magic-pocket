@@ -46,6 +46,8 @@ use crate::sources::{enumerate_sources, LocalFile};
 const SINGLE_PUT_LIMIT: u64 = 5 * 1024 * 1024 * 1024;
 const CHUNK: usize = 1024 * 1024;
 const DELETE_BATCH: usize = 1000;
+/// current を読んでから書くまでの間に、別の処理が current を書いていたときのエラー文
+const CURRENT_CONFLICT: &str = "別の publish / switch が同じ route の current を更新しました。内容を確かめてから再実行してください";
 
 #[derive(Debug, Default)]
 pub struct PublishResult {
@@ -827,9 +829,7 @@ impl StaticPublisher {
         };
         match req.send().await {
             Ok(_) => Ok(()),
-            Err(e) if is_precondition_failed(&e) => {
-                bail!("別の publish / switch が同じ route の current を更新しました。内容を確かめてから再実行してください")
-            }
+            Err(e) if is_precondition_failed(&e) => bail!(CURRENT_CONFLICT),
             Err(e) => Err(s3_err(e, "PutObject current")),
         }
     }
@@ -896,14 +896,18 @@ impl StaticPublisher {
         }
 
         let before_release = before.as_ref().map(|(doc, _)| doc.release.as_str());
+        let expected_etag = before.as_ref().and_then(|(_, etag)| etag.as_deref());
         if before_release == Some(release_id) {
+            // 書き込み (If-Match) を省くぶん、確認の間に current が変わっていないことを見直す
+            if self.current_etag().await?.as_deref() != expected_etag {
+                bail!(CURRENT_CONFLICT);
+            }
             eprintln!(
                 "[{label}] release {release_id} は既に current です (current は書き換えていません)"
             );
             return Ok(());
         }
         let new_document = build_current_document(release_id, map_sha256, &now_iso8601_utc());
-        let expected_etag = before.as_ref().and_then(|(_, etag)| etag.as_deref());
         self.put_current(&new_document, expected_etag).await?;
         eprintln!(
             "[{label}] current を {} → {release_id} に切り替えました",

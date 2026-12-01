@@ -824,6 +824,38 @@ def test_switch_conflict_when_current_changes_concurrently(
     assert prj.current_raw()[0] == RIVAL_CURRENT  # 先に書いた側の current のまま
 
 
+@pytest.fixture
+def rival_writes_current_during_checks(monkeypatch):
+    """次の ListObjectsV2 (switch の object の確認) の前に current を書き換える。
+
+    current を読んだ後・確認が終わる前に、並行する処理が切り替えた状態を作る。
+    """
+    from moto.s3.responses import S3Response
+
+    original = S3Response.list_objects_v2
+    seen: list[str] = []
+
+    def list_objects_v2(self):
+        if not seen:
+            seen.append(self.bucket_name)
+            self.backend.put_object(self.bucket_name, META + "current", RIVAL_CURRENT)
+        return original(self)
+
+    monkeypatch.setattr(S3Response, "list_objects_v2", list_objects_v2)
+    return seen
+
+
+def test_switch_to_same_release_conflicts_when_current_changes_concurrently(
+    two_releases, rival_writes_current_during_checks
+):
+    """書き込みを省く経路 (切り替え先 = 今の current) でも、並行する変更を見逃さない"""
+    prj, release_a, _ = two_releases
+    res = prj.fail("switch", "--stage", STAGE, "--release", release_a, match=CONFLICT)
+    assert "既に current です" not in res.stderr
+    assert rival_writes_current_during_checks == [BUCKET]
+    assert prj.current_raw()[0] == RIVAL_CURRENT
+
+
 def test_switch_conflict_when_current_is_created_concurrently(
     prj: Project, rival_writes_current
 ):
