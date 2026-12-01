@@ -88,6 +88,9 @@ def aws_test_env(monkeypatch):
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MOTO_REGION = "ap-northeast-1"
+# cargo は justfile と同じ script 経由で呼ぶ (開発用 VM の中では 1 本ずつ、
+# メモリの上限と実行時間の上限つき)
+VM_CARGO = REPO_ROOT / "scripts" / "vm-cargo.sh"
 
 
 @pytest.fixture(scope="session")
@@ -109,7 +112,7 @@ def pocket_rs_bin() -> Path:
         else []
     )
     subprocess.run(  # noqa: S603 shell=False + 制御された引数
-        ["cargo", "build", "-p", "magic-pocket-cli-rs", *features],  # noqa: S607 cargo は PATH 前提
+        [str(VM_CARGO), "build", "-p", "magic-pocket-cli-rs", *features],
         cwd=REPO_ROOT,
         check=True,
         env={**os.environ, "TARGET_GC": "never"},

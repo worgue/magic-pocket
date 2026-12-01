@@ -13,13 +13,27 @@ semgrep_version := "1.166.0"
 vm_build := if env("CI", "") != "" { "" } else if env("FORGE", "") == "1" { "1" } else { "" }
 cli_features := if vm_build == "1" { "--no-default-features" } else { "" }
 
+# cargo は scripts/vm-cargo.sh を通す (VM の中では 1 本ずつ、メモリの上限と実行時間の上限つき。
+# CI と VM の外ではそのまま cargo を呼ぶ)。ビルドを伴う cargo を素で撃たない
+cargo := justfile_directory() / "scripts/vm-cargo.sh"
+
 docs:
     uv run zensical serve -a 0.0.0.0:8080
 
 # テスト実行 (引数は pytest にパススルー。"$@" で "a or b" 等の空白引数を保つ)
 test *args: _target-gc-guard
     uv run pytest "$@"
-    {{ if vm_build == "1" { "cargo test --all-features --workspace --exclude magic-pocket-cli-rs && cargo test -p magic-pocket-cli-rs --no-default-features" } else { "cargo test --all-features" } }}
+    {{ if vm_build == "1" { cargo + " test --all-features --workspace --exclude magic-pocket-cli-rs && " + cargo + " test -p magic-pocket-cli-rs --no-default-features" } else { cargo + " test --all-features" } }}
+
+# 任意の cargo を、上限つきの script 経由で実行する (例: just cargo test -p magic-pocket-cli-rs
+# --no-default-features)。VM で CLI をビルドするときは --no-default-features を付ける
+cargo *args: _target-gc-guard
+    {{cargo}} "$@"
+
+# VM を作り直した後に入れ直すツール。rust-analyzer は rustup の component で、VM を作り直すと
+# 消える (rust-toolchain.toml の components には足さない。CI も同じファイルから toolchain を入れるため)
+install-tools:
+    rustup component list --installed | grep -q '^rust-analyzer' || rustup component add rust-analyzer
 
 # 共有 test vector を作り直す。設定モデル (tests/data/settings_vectors 等) と permissions の
 # 表は runtime (Python) の実装から、CloudFormation template (tests/data/template_vectors) と
@@ -27,7 +41,7 @@ test *args: _target-gc-guard
 vectors: _target-gc-guard
     uv run python tests/vectors/generate_settings_vectors.py
     uv run python tests/vectors/generate_permissions_vectors.py
-    POCKET_UPDATE_VECTORS=1 cargo test -p magic-pocket-cli-rs {{cli_features}} vectors
+    POCKET_UPDATE_VECTORS=1 {{cargo}} test -p magic-pocket-cli-rs {{cli_features}} vectors
 
 # Python の lint (ruff)。pre-commit と同じ検査で、Dependabot の auto-merge の関門が呼ぶ
 lint:
@@ -40,12 +54,12 @@ typecheck:
 
 # Rust の lint (clippy -D warnings)。チェックのみでリンクしないので test より軽い。CI の test.yml も呼ぶ
 lint-rust: _target-gc-guard
-    cargo clippy --workspace --all-targets {{cli_features}} -- -D warnings
+    {{cargo}} clippy --workspace --all-targets {{cli_features}} -- -D warnings
     # runtime lib を、利用側 (git 依存で magic-pocket-rs だけを引く project) と同じ feature の
     # 組み合わせでビルドする。workspace 全体では CLI が magic-pocket-settings の `context` を
     # 有効にするので、runtime lib が CLI 専用の feature に依存しても上の行では気づけない
-    cargo clippy -p magic-pocket-rs --all-features -- -D warnings
-    cargo clippy -p magic-pocket-settings -- -D warnings
+    {{cargo}} clippy -p magic-pocket-rs --all-features -- -D warnings
+    {{cargo}} clippy -p magic-pocket-settings -- -D warnings
 
 # prod 昇格 (op が host の main worktree で実行): origin/dev 先端の CI (test) を検証 → origin/main を
 # ff → pyproject.toml の version の tag が無ければ tag を打ってリリース (deploy の代わり。
@@ -67,17 +81,23 @@ target-gc:
     mkdir -p "$(dirname "$state")"
     now=$(date +%s)
     echo "[target-gc] cargo clean → フルビルドで baseline を取り直します (数分かかります)"
-    cargo clean
-    if cargo build --workspace --all-targets {{cli_features}}; then
-        kb=$(du -sk target | cut -f1)
+    # clean も script を通す (素の cargo clean は、実行中のビルドを待たずに target/ を消す)
+    if ! {{cargo}} clean; then
+        echo "[target-gc] cargo clean に失敗したため中止します (baseline は更新していません)" >&2
+        exit 1
+    fi
+    # VM_CARGO_REPORT=1 で、script がメモリの上限と scope の最大メモリを出す。target/ を測れない
+    # (別の target-gc の clean と重なった) ときも、baseline を更新しない
+    if VM_CARGO_REPORT=1 {{cargo}} build --workspace --all-targets {{cli_features}} \
+        && kb=$(du -sk target 2>/dev/null | cut -f1) && [ "${kb:-0}" -gt 0 ]; then
         printf 'baseline_kb=%s\nlast_gc=%s\nlast_check=%s\n' "$kb" "$now" "$now" > "$state"
-        echo "[target-gc] baseline = $((kb / 1024)) MiB を記録しました"
+        echo "[target-gc] baseline = $((kb / 1024)) MiB を記録しました (フルビルド $(( $(date +%s) - now )) 秒)"
     else
-        # 編集途中の壊れたツリーで発火した場合に、失敗ビルドの途中サイズを
-        # baseline として過小記録しない (gc 時刻だけ更新して次回に回す)
+        # 編集途中の壊れたツリー・上限 (メモリ / 実行時間) で止まった場合に、失敗ビルドの
+        # 途中サイズを baseline として過小記録しない (gc 時刻だけ更新して次回に回す)
         base=$(sed -n 's/^baseline_kb=//p' "$state" 2>/dev/null | tail -1)
         printf 'baseline_kb=%s\nlast_gc=%s\nlast_check=%s\n' "${base:-0}" "$now" "$now" > "$state"
-        echo "[target-gc] ビルド失敗のため baseline は更新していません" >&2
+        echo "[target-gc] ビルド失敗 (または target/ を測れない) のため baseline は更新していません ($(( $(date +%s) - now )) 秒で終了)" >&2
         exit 1
     fi
 

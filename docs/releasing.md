@@ -34,7 +34,7 @@ GitHub Release (本文は CHANGELOG の当該節) に添付**する。
    - `crates/pocket-cli/Cargo.toml` の `version` (CLI `pocket`。`--version` と
      Release の asset の版がこれになる。`release.yml` の build-cli も tag との一致を検証する)
 2. **`uv.lock` と `Cargo.lock` を反映する** (version バンプで差分が出る。`uv lock` か
-   `uv run` と、`cargo check -p magic-pocket-cli-rs` で更新)。
+   `uv run` と、`just cargo check -p magic-pocket-cli-rs --no-default-features` で更新)。
 3. **CHANGELOG を確定する**: `[Unreleased]` を
    `## [X.Y.Z](https://github.com/worgue/magic-pocket/releases/tag/X.Y.Z) - YYYY-MM-DD`
    に書き換える。本文は GitHub Release にそのまま転記されるので、kadai の課題番号
@@ -67,8 +67,13 @@ GitHub Release (本文は CHANGELOG の当該節) に添付**する。
    release の一部の job だけ失敗したら `gh run rerun <id> --failed` で失敗分を再実行し
    (`github-release` は既存の Release があれば本文を更新して asset を `--clobber` で
    差し替えるので、再実行に耐える)、完走後に `just ship-prod` を再実行すると Release を
-   確かめ直す。ship.sh を更新した直後の初回は「この ship.sh は origin/dev の版と違います」で
-   止まるので、案内どおり main worktree で `git merge --ff-only origin/dev` してから実行し直す。
+   確かめ直す。`scripts/ship.sh` か `scripts/ship.conf` を更新した直後の初回は「origin/dev の版と
+   違います」で止まるので、案内どおり main worktree で `git merge --ff-only origin/dev` してから
+   実行し直す。
+
+   `scripts/ship.sh` の本体は書き換えない (deploy を持たない repo に共通の実装をそのまま置いている)。
+   この repo の値 (版の正本・一致を検査するファイル・release の run を待つ上限・CHANGELOG に
+   載せない文字列・完了後の案内) は `scripts/ship.conf` に書く。
 
 ## リリース後に必ず実行する (毎回)
 

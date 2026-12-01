@@ -134,7 +134,7 @@ uv run pyright
   `pocket_cli/…` という古い path のコメントも、このため直していない)。
   期待値は `tests/data/template_vectors` に固定している (Python 版 CLI の出力を引き継いだもの)。
   template や template に渡す変数を意図して変えたら `just vectors` で期待値を書き直し、差分を review して
-  `cargo test -p magic-pocket-cli-rs --no-default-features` を green にする。書き直すのは manifest の
+  `just cargo test -p magic-pocket-cli-rs --no-default-features` を green にする。書き直すのは manifest の
   `stacks`・template のテキスト・`*.input.json`・`roles.json` で、manifest の入力側
   (`input` / `stage` / `context` / `external` / `stack_external`) と `documents.json` は手で書く
   (新しい入力は入力側だけの manifest.json を置いて `just vectors`)
@@ -142,7 +142,7 @@ uv run pyright
   (runtime lib と CLI の両方が使う)。Python の `pocket.settings` との一致は共有 test vector で固定している。
   **Python の設定モデル (`pocket/settings.py` 等) を変えたら `just vectors` で
   `tests/data/settings_vectors` / `tests/data/toml_errors/*.expected.json` を作り直し、Rust 側を直して
-  `tests/test_settings_vectors.py` と `cargo test -p magic-pocket-settings` を両方 green にする**。
+  `tests/test_settings_vectors.py` と `just cargo test -p magic-pocket-settings` を両方 green にする**。
   新しい field には既定でない値を与える fixture (`tests/data/toml_vectors/`) を、新しい検証には
   1 ファイル 1 欠陥の fixture (`tests/data/toml_errors/`) を足す (カバレッジ検査が field の不足を落とす)。
   example の pocket.toml に実値を書き戻したまま `just vectors` を回すと vector に実値が入るので、
@@ -150,7 +150,7 @@ uv run pyright
 - **permissions の表 (`pocket/permissions.py` と `crates/pocket-cli/src/permissions.rs`)**: 表・判定を変えたら
   両方を直し、`just vectors` で `tests/data/permissions_vectors` を作り直す (`groups` / `list` / `role-names` は
   runtime から、`roles` は CLI から書かれる)。`tests/test_permissions_vectors.py` と
-  `cargo test -p magic-pocket-cli-rs --no-default-features` を両方 green にする
+  `just cargo test -p magic-pocket-cli-rs --no-default-features` を両方 green にする
 
 runtime の公開 API (例: 外部 provisioner から import 共有させる `pocket.provisioning`) に HTTP が要るときは、**`requests` ではなく stdlib `urllib` で書く**（`pocket.provisioning.neon` はこの方針で実装済み）。やむを得ず runtime に依存を足す判断が要る場合は、**ユーザーに確認**してください。
 
@@ -172,10 +172,23 @@ forge の VM (コンテナ) はメモリの上限が約 4GB で、超えても O
 見せるので当てにならない。上限は `/sys/fs/cgroup/memory.high`、到達の回数は
 `/sys/fs/cgroup/memory.events` の `high` で見る。
 
-- **VM では `just test` / `just lint-rust` を使う**。CLI (`magic-pocket-cli-rs`) を cargo で直接
-  ビルドするときは `--no-default-features` を付ける (`cargo test -p magic-pocket-cli-rs --no-default-features`)。
-  付けないと aws-sdk-ec2 (rustc 1 個で約 3GB) がコンパイルされて固まる。素の `cargo build` /
-  `cargo test` (workspace 全体) も同じ
+- **ビルドを伴う cargo (`build` / `test` / `clippy` / `check` / `run`) は just のレシピ経由で回す
+  (`just test` / `just lint-rust` / `just vectors`、個別の実行は `just cargo <引数>`)。素の `cargo` を
+  撃たない**。レシピは VM の中で、1 本ずつ、メモリの上限と実行時間の上限つきで cargo を起動する
+  (`scripts/vm-cargo.sh`)。別の cargo が走っていたら、終わるまで待つ (待ちの表示が出たら、止めずに
+  待つ)。素の cargo はこれを通らず、フルビルドが重なると VM が固まる。`cargo fmt` / `cargo add` /
+  `cargo tree` などビルドを伴わないものは素でよい
+- **CLI (`magic-pocket-cli-rs`) を個別にビルドするときは `--no-default-features` を付ける**
+  (`just cargo test -p magic-pocket-cli-rs --no-default-features`)。付けないと aws-sdk-ec2
+  (rustc 1 個で約 3GB) がコンパイルされ、上限つきでも完走しない。workspace 全体の `just cargo build` /
+  `just cargo test` も同じ (`just test` は VM の中で CLI だけ feature を外して回す)
+- **ビルドを伴う just のレシピの前に、rust-analyzer が動いていれば止める
+  (`pkill -x rust-analyzer`。止めた後に、起動済みの `cargo check` が残っていないことを
+  `pgrep -af '[c]argo check'` で確かめる)。レシピの実行中は LSP ツールを呼ばない**。rust-analyzer は
+  本体で 2GB 級を使い、自分で回す `cargo check` が `target/` のロックを握る。cargo が進まないときは、
+  rust-analyzer の配下に `cargo check` が居るかを見る
+  (`pgrep -x rust-analyzer | xargs -rn1 pgrep -a -P`)。VM を作り直すと rust-analyzer は消えるので、
+  `just install-tools` で入れ直す
 - aws-sdk-ec2 は CLI の feature `ec2` (既定で有効) の後ろにある。**EC2 を呼ぶコードは
   `crates/pocket-cli/src/ec2.rs` に集め、feature あり・なしの両方に同じ関数を置く**。
   feature ありの側は VM ではコンパイルされないので、触ったら push して CI (ec2 込みの
@@ -186,9 +199,10 @@ forge の VM (コンテナ) はメモリの上限が約 4GB で、超えても O
 - **aws-sdk-* を足すときは rustc の最大メモリを測る** (2GB を大きく超えるなら feature の後ろに置く)。
   実測 (dev profile): ec2 3.1GB 以上 (完走しない) / rds 2.2GB / ssm 2.0GB / iam 1.8GB / s3 1.6GB /
   sesv2 1.3GB
-- 依存が全部作り直しになる操作 (`cargo clean`、profile や feature の変更、別の target dir) を
-  試すときは、上限を超えたら固まらずに止まるよう
-  `systemd-run --user --scope -p MemoryMax=3600M -p MemorySwapMax=0 cargo ...` の中で実行する
+- 依存が全部作り直しになる操作 (profile や feature の変更、別の target dir) を試すときも、
+  `just cargo <引数>` で回す (上限を超えたら固まらずに止まる)。`target/` の作り直しは
+  `just target-gc` (メモリの上限・最大メモリ・フルビルドの時間を表示する。aws-sdk-* を足したときは
+  最大メモリが上限にどれだけ近いかをここで見る)
 - dev profile や feature の構成を変える commit では、workflow の rust-cache の `prefix-key` を上げる
   (古い cache の上にフルビルドが載ると runner のディスクが尽きる)
 
