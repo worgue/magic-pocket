@@ -197,12 +197,16 @@ forge の VM (コンテナ) はメモリの上限が約 4GB で、超えても O
   (依存の debuginfo を切ってリンクのメモリと `target/` を減らし、重い crate の同時コンパイルを
   2 個までにする)。CI は `CARGO_BUILD_JOBS: default` で並列数の上限を外している
 - **aws-sdk-* を足すときは rustc の最大メモリを測る** (2GB を大きく超えるなら feature の後ろに置く)。
-  実測 (dev profile): ec2 3.1GB 以上 (完走しない) / rds 2.2GB / ssm 2.0GB / iam 1.8GB / s3 1.6GB /
-  sesv2 1.3GB
+  実測 (dev profile、rustc 1 個の最大 RSS。2026-12-01): ssm 2.3GB / rds 2.0GB / CLI 本体 1.7GB /
+  iam 1.6GB / s3・lambda・cloudwatchlogs・backup 1.5GB / sesv2・cloudformation 1.2GB / wafv2 1.1GB。
+  ec2 は VM でビルドしないので 2026-11-17 の値 (3.1GB 以上、完走しない) のまま
 - 依存が全部作り直しになる操作 (profile や feature の変更、別の target dir) を試すときも、
   `just cargo <引数>` で回す (上限を超えたら固まらずに止まる)。`target/` の作り直しは
-  `just target-gc` (メモリの上限・最大メモリ・フルビルドの時間を表示する。aws-sdk-* を足したときは
-  最大メモリが上限にどれだけ近いかをここで見る)
+  `just target-gc` (メモリの上限・最大メモリ・フルビルドの時間を表示する)。target-gc のフルビルドは
+  並列 1 (`-j 1`) で回す (2GB 級の rustc が重なると VM の上限に届くため。root で 10 分ほど)。
+  表示される scope の最大メモリ (`memory.peak`) は file cache を含み、上限近くまで増えるので、
+  余裕はこの値ではなく rustc の RSS (`/proc/<pid>/status` の `VmHWM`) か scope の `memory.stat` の
+  `anon` で見る (2026-12-01 の root: 並列 1 で anon 最大 2.2GB、並列 2 で 3.1GB)
 - dev profile や feature の構成を変える commit では、workflow の rust-cache の `prefix-key` を上げる
   (古い cache の上にフルビルドが載ると runner のディスクが尽きる)
 

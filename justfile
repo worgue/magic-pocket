@@ -80,7 +80,7 @@ target-gc:
     state=".forge/vm/target-gc"
     mkdir -p "$(dirname "$state")"
     now=$(date +%s)
-    echo "[target-gc] cargo clean → フルビルドで baseline を取り直します (数分かかります)"
+    echo "[target-gc] cargo clean → フルビルドで baseline を取り直します (並列 1 で回すので 10 分ほどかかります)"
     # clean も script を通す (素の cargo clean は、実行中のビルドを待たずに target/ を消す)
     if ! {{cargo}} clean; then
         echo "[target-gc] cargo clean に失敗したため中止します (baseline は更新していません)" >&2
@@ -88,7 +88,9 @@ target-gc:
     fi
     # VM_CARGO_REPORT=1 で、script がメモリの上限と scope の最大メモリを出す。target/ を測れない
     # (別の target-gc の clean と重なった) ときも、baseline を更新しない
-    if VM_CARGO_REPORT=1 {{cargo}} build --workspace --all-targets {{cli_features}} \
+    # フルビルドだけ並列を 1 にする (-j 1)。2GB 級の aws-sdk-* の rustc が重なると VM のメモリの
+    # 上限に届き、エラーを出さないまま進まなくなる。普段の差分ビルドは .cargo/config.toml の jobs のまま
+    if VM_CARGO_REPORT=1 {{cargo}} build -j 1 --workspace --all-targets {{cli_features}} \
         && kb=$(du -sk target 2>/dev/null | cut -f1) && [ "${kb:-0}" -gt 0 ]; then
         printf 'baseline_kb=%s\nlast_gc=%s\nlast_check=%s\n' "$kb" "$now" "$now" > "$state"
         echo "[target-gc] baseline = $((kb / 1024)) MiB を記録しました (フルビルド $(( $(date +%s) - now )) 秒)"
