@@ -205,6 +205,10 @@ SNSへの通知自体の失敗は配送DLQに入りません。SESは失敗し�
 原因を修正した後は `redrive --queue delivery` または `redrive --queue worker` で再投入できます。
 共通オプション `--stage` と `--name` は他のコマンドと同じです。SNS envelope以外の形式は
 推測で変換せず、DLQに残して中止します。再投入成功後だけ元のメッセージを削除します。
+受け取りが空を返すか `--limit` に達するまで、1件ずつ受信queueへ移します。メッセージが残っているのに
+0件で終わるのを防ぐため、受け取りは最大2秒待ちます（long polling）。`--limit` に達する前に終わるときは、
+最後の受け取りで2秒ほど待ちます。
+受信スタックの出力（`TopicArn` / `Bucket`）が欠けているときは、何も受け取らずに中止します。
 [SES受信メトリクス](https://docs.aws.amazon.com/ses/latest/dg/receiving-email-metrics.html)
 
 ## コピーと明示的な取り込み

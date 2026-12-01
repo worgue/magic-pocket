@@ -790,6 +790,7 @@ pocket django storage upload management --stage=dev
 削除は確認してから行います。`vpc` / `s3` / `rds` / `dsql` の `destroy` と `container secrets delete-pocket-managed` には `-y` が無く、必ず確認します。標準入力が閉じている（非対話）ときは何も消さずに終了します。
 
 - `inbound` は Context を組んでから受信口を選ぶので、Context の組み立てに要る照会（hosted zone など）も行います
+- `inbound redrive` は、受け取りが空を返すか `--limit` に達するまで移します。`--limit` に達する前に空で終わるときは、最後に 2 秒ほど待ちます（[メール受信](../inbound.md)）
 - `dsql restore` / `restore-status` で、切り替えの後に新しい cluster が `Name` タグで見つからないときは、endpoint を公開せずにエラーで止まります（`restore --resume` の再実行で続きから進みます）
 
 ### container

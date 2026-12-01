@@ -25,6 +25,11 @@ use crate::stack::ops::{stack_outputs, CfnClient, StackApi as _};
 use crate::stack::StackOutputs;
 use crate::status::sink::Sink;
 
+/// 受け取りを待つ秒数 (long polling)。short polling は一部のサーバしか見ないので、message が
+/// あっても空が返ることがある。1 秒以上待てば全サーバを見る。message があればすぐ返るので、
+/// 待つのは受け取りが空を返す回 (`--limit` に達する前に終わるときの最後の 1 回) だけ
+const RECEIVE_WAIT_SECONDS: i32 = 2;
+
 /// DLQ から受け取った message
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueueMessage {
@@ -49,7 +54,7 @@ pub trait InboundOps {
     ) -> Result<()>;
     /// 同期実行し、`FunctionError` を返す (成功なら `None`)
     async fn invoke(&self, function_name: &str, payload: &[u8]) -> Result<Option<String>>;
-    /// 1 件受け取る (見えなくする時間は 60 秒)。空なら `None`
+    /// 1 件受け取る (見えなくする時間は 60 秒。long polling で 2 秒まで待つ)。空なら `None`
     async fn receive(&self, queue_url: &str) -> Result<Option<QueueMessage>>;
     async fn send(&self, queue_url: &str, body: &str) -> Result<()>;
     async fn delete_message(&self, queue_url: &str, receipt_handle: &str) -> Result<()>;
@@ -222,11 +227,10 @@ const UNEXPECTED_ENVELOPE: &str = "想定外の通知形式です。DLQから削
 const UNEXPECTED_DESTINATION: &str = "想定外のSES保存先です。DLQから削除せず中止します";
 
 /// DLQ の message が受信口の SES 通知 (SNS 経由) か
-fn check_message(inlet: &InboundContext, outputs: &StackOutputs, body: &str) -> Result<()> {
+fn check_message(inlet: &InboundContext, topic: &str, bucket: &str, body: &str) -> Result<()> {
     let envelope: Json = serde_json::from_str(body).unwrap_or(Json::Null);
-    let topic = outputs.get("TopicArn").map(String::as_str);
     if envelope.get("Type").and_then(Json::as_str) != Some("Notification")
-        || envelope.get("TopicArn").and_then(Json::as_str) != topic
+        || envelope.get("TopicArn").and_then(Json::as_str) != Some(topic)
     {
         bail!(UNEXPECTED_ENVELOPE);
     }
@@ -241,7 +245,7 @@ fn check_message(inlet: &InboundContext, outputs: &StackOutputs, body: &str) -> 
     let text = |value: &Json| value.as_str().map(str::to_string);
     if text(&notification["notificationType"]).as_deref() != Some("Received")
         || text(&action["type"]).as_deref() != Some("S3")
-        || text(&action["bucketName"]).as_deref() != outputs.get("Bucket").map(String::as_str)
+        || text(&action["bucketName"]).as_deref() != Some(bucket)
         || !text(&action["objectKey"])
             .unwrap_or_default()
             .starts_with(&inlet.config.raw_prefix)
@@ -271,12 +275,15 @@ pub async fn redrive(
         },
     )?;
     let destination = output(outputs, "QueueUrl")?;
+    // 検査に要る出力が無ければ、1 件も受け取らずに止める
+    let topic = output(outputs, "TopicArn")?;
+    let bucket = output(outputs, "Bucket")?;
     let mut count = 0;
     for _ in 0..limit {
         let Some(message) = ops.receive(source).await? else {
             break;
         };
-        check_message(inlet, outputs, &message.body)?;
+        check_message(inlet, topic, bucket, &message.body)?;
         ops.send(destination, &message.body).await?;
         ops.delete_message(source, &message.receipt_handle).await?;
         count += 1;
@@ -378,6 +385,7 @@ impl InboundOps for AwsInboundOps {
             .queue_url(queue_url)
             .max_number_of_messages(1)
             .visibility_timeout(60)
+            .wait_time_seconds(RECEIVE_WAIT_SECONDS)
             .send()
             .await
             .map_err(|e| sdk_error("sqs receive_message", &e))?;
@@ -855,13 +863,21 @@ mod tests {
     }
 
     fn do_redrive(ops: &FakeOps, limit: u32) -> (Result<()>, Recorded) {
+        do_redrive_with(ops, &outputs("bk"), limit)
+    }
+
+    fn do_redrive_with(
+        ops: &FakeOps,
+        outputs: &StackOutputs,
+        limit: u32,
+    ) -> (Result<()>, Recorded) {
         let ctx = context();
         let inlet = ctx.inbound.values().next().unwrap();
         let mut sink = Recorded::default();
         let result = run(redrive(
             ops,
             inlet,
-            Some(&outputs("bk")),
+            Some(outputs),
             RedriveQueue::Delivery,
             limit,
             &mut sink,
@@ -955,6 +971,34 @@ mod tests {
             fill(&ops, "q-delivery-dlq", vec![message.clone()]);
             let (result, _) = do_redrive(&ops, 10);
             assert_eq!(result.unwrap_err().to_string(), error);
+            assert!(ops.sent.borrow().is_empty());
+            assert_eq!(ops.queue("q-delivery-dlq"), [message.body]);
+        }
+        // 検査に要る output が無ければ、受け取らずに止める (message 側にも同じ項目が無い形)
+        let body: Json = serde_json::from_str(&messages[0].body).unwrap();
+        let mut no_topic = body.clone();
+        no_topic.as_object_mut().unwrap().remove("TopicArn");
+        let mut no_bucket = body;
+        no_bucket["Message"] = json!(json!({
+            "notificationType": "Received",
+            "receipt": {"action": {"type": "S3", "objectKey": format!("{raw}m1")}},
+        })
+        .to_string());
+        for (key, body) in [("TopicArn", no_topic), ("Bucket", no_bucket)] {
+            let mut lacking = outputs("bk");
+            lacking.remove(key);
+            let ops = FakeOps::default();
+            let message = QueueMessage {
+                body: body.to_string(),
+                receipt_handle: "h".to_string(),
+            };
+            fill(&ops, "q-delivery-dlq", vec![message.clone()]);
+            let (result, _) = do_redrive_with(&ops, &lacking, 10);
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                format!("受信スタックの出力 {key} がありません")
+            );
+            assert!(ops.taken.borrow().is_empty());
             assert!(ops.sent.borrow().is_empty());
             assert_eq!(ops.queue("q-delivery-dlq"), [message.body]);
         }

@@ -26,6 +26,8 @@ import sys
 from pathlib import Path
 
 import boto3
+import pytest
+from moto.sqs.models import SQSBackend
 
 from pocket.inbound import receipt_id
 
@@ -492,7 +494,26 @@ def _ses_notification(topic: str, bucket: str, key: str) -> str:
     )
 
 
-def test_inbound_redrive_moves_only_valid_messages(pocket_rs, moto_endpoint, tmp_path):
+@pytest.fixture
+def receive_waits(monkeypatch) -> list[int]:
+    """moto に届いた ReceiveMessage の待ち時間 (秒) を、呼ばれた順に記録する。
+
+    request に WaitTimeSeconds が無ければ、moto は queue の属性 (既定 0) を渡す。
+    """
+    waits: list[int] = []
+    original = SQSBackend.receive_message
+
+    def receive_message(self, queue_name, count, wait_seconds_timeout, *args, **kwargs):
+        waits.append(wait_seconds_timeout)
+        return original(self, queue_name, count, wait_seconds_timeout, *args, **kwargs)
+
+    monkeypatch.setattr(SQSBackend, "receive_message", receive_message)
+    return waits
+
+
+def test_inbound_redrive_moves_only_valid_messages(
+    pocket_rs, moto_endpoint, tmp_path, receive_waits
+):
     region = "ap-southeast-1"
     root = _project(tmp_path, _toml(region, "inbredrive", _inbound()))
     stack = _names(pocket_rs, root, region)["inbound"]["support"]
@@ -514,12 +535,14 @@ def test_inbound_redrive_moves_only_valid_messages(pocket_rs, moto_endpoint, tmp
     }
     sqs = _client("sqs", moto_endpoint, region)
     dlq, main = outputs["DeliveryDLQUrl"], outputs["QueueUrl"]
-    # 空の DLQ では何も動かさない
+    # 空の DLQ では何も動かさない (最後の受け取りは long polling)
+    receive_waits.clear()
     result = _inbound_cmd(
         pocket_rs, root, region, "support", "redrive", "--queue", "delivery"
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.startswith("0件を受信queueへ再投入しました。")
+    assert receive_waits == [2]
 
     valid = [
         _ses_notification(action["TopicArn"], action["BucketName"], f"raw/m{i}")
@@ -527,6 +550,7 @@ def test_inbound_redrive_moves_only_valid_messages(pocket_rs, moto_endpoint, tmp
     ]
     for body in valid:
         sqs.send_message(QueueUrl=dlq, MessageBody=body)
+    receive_waits.clear()
     result = _inbound_cmd(
         pocket_rs,
         root,
@@ -540,6 +564,7 @@ def test_inbound_redrive_moves_only_valid_messages(pocket_rs, moto_endpoint, tmp
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.startswith("2件を受信queueへ再投入しました。")
+    assert receive_waits == [2, 2]
     assert len(_queue_bodies(sqs, main)) == 2
     assert len(_queue_bodies(sqs, dlq)) == 1
 

@@ -33,6 +33,12 @@
   （recovery point・vault・サービスロールは残ります。cluster が既に無いときも、残っている plan を削除します）。
 - `pocket destroy` が、VPC 内の container が無い宣言でも `[rds]` の VPC を削除対象に含めるようになりました。
 
+### Fixed
+- `pocket resource inbound … redrive` が、DLQ に message が残っているのに「0件」と報告して終わることがある問題を
+  修正しました（受け取りを long polling にしました。`--limit` に達する前に終わるとき、終了が 2 秒ほど遅くなります）。
+- `pocket resource inbound … redrive` が、受信スタックの出力に `TopicArn` / `Bucket` が無いと、保存先の検査を
+  通してしまうことがある問題を修正しました（出力が欠けていれば、DLQ から何も受け取らずに止まります）。
+
 ## [0.50.0](https://github.com/worgue/magic-pocket/releases/tag/0.50.0) - 2026-11-30
 
 ### Removed
