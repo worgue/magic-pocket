@@ -36,6 +36,8 @@ pub enum Phase {
     WorldReadWarnings,
     /// DLQ alert の購読が未確認なら警告
     AlertWarnings,
+    /// 宣言に無いのに残っているリソースの警告
+    OrphanWarnings,
     InboundDetails,
     /// deploy 先の URL の表示
     Url,
@@ -146,6 +148,7 @@ pub async fn run_with_hook(
     for phase in [
         Phase::WorldReadWarnings,
         Phase::AlertWarnings,
+        Phase::OrphanWarnings,
         Phase::InboundDetails,
         Phase::Url,
         Phase::ConfirmInboundDomains,
@@ -337,6 +340,7 @@ mod tests {
                 "Frontend",
                 "WorldReadWarnings",
                 "AlertWarnings",
+                "OrphanWarnings",
                 "InboundDetails",
                 "Url",
                 "ConfirmInboundDomains",

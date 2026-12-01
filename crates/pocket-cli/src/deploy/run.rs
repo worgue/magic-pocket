@@ -360,6 +360,11 @@ impl Ops for AwsOps {
                     .alert_warnings(sink)
                     .await
             }
+            Phase::OrphanWarnings => {
+                AwsEvaluator::new(&self.ctx, sdk.clone())
+                    .orphan_warnings(sink)
+                    .await
+            }
             Phase::InboundDetails => {
                 AwsEvaluator::new(&self.ctx, sdk.clone())
                     .inbound_details(sink)

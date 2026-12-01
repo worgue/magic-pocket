@@ -11,6 +11,10 @@
   （stack・ECR repository・log group。`--with-secrets` でその container だけの managed secret も）。
   CodeBuild・project 共有の secret・他の container は残ります。container を 1 つ外すときは、宣言を
   残したままこのコマンドで削除し、その後で宣言を外します（CLI リファレンスの「リソースの撤去手順」）。
+- `pocket status` と deploy の最後に、宣言（`pocket.toml`）に無いのに残っているリソース
+  （container の stack・RDS cluster・backup plan）を探し、名前と消し方を警告するようになりました
+  （検出するだけで、削除はしません。VPC などは対象外です）。調べる権限が無いときは、要る Action を
+  添えた警告を出して続けます（CLI リファレンスの「status / deploy が残りを警告したとき」）。
 - `object_hash` の静的ファイルで、release を先に上げておき、配信する release を後から切り替えられるように
   なりました（CLI リファレンスの「release を先に上げて、後から切り替える」）。
   - `pocket static publish --map <file>`: ルートの設定の map の代わりに、指定した map を使います。

@@ -365,6 +365,19 @@ impl AwsBackup<'_> {
     fn iam(&self) -> aws_sdk_iam::Client {
         aws_sdk_iam::Client::new(&regional_config(self.sdk, self.region))
     }
+
+    /// region に在る backup plan の名前 (全ページ)
+    pub async fn plan_names(&self) -> Result<Vec<String>> {
+        let mut pages = self.client().list_backup_plans().into_paginator().send();
+        let mut names = Vec::new();
+        while let Some(page) = pages.next().await {
+            let page = page.map_err(|e| sdk_error("backup list_backup_plans", &e))?;
+            for plan in page.backup_plans_list() {
+                names.extend(plan.backup_plan_name().map(str::to_string));
+            }
+        }
+        Ok(names)
+    }
 }
 
 fn string(value: &Json) -> Option<String> {

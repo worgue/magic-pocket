@@ -181,6 +181,20 @@ pocket status --stage=dev
 
 AWS には読み取りだけで接続し、何も書き込みません。削除予定の managed secret は restore せず、まだ無いものとして扱います。Lambda 関数と DSQL cluster の照会で権限不足や throttling が起きたら、エラーで止まります。
 
+最後に、**宣言（`pocket.toml`）に無いのに AWS に残っているリソース**を探し、見つけたら名前と消し方を警告します（残っていなければ何も出しません）。`pocket deploy` / `pocket django deploy` の最後にも同じ警告が出ます。検出するだけで、削除はしません。
+
+| 見るもの | 見つけ方 |
+|---|---|
+| container の stack | 名前が `<stage>-<project>-container-<container 名>` の形で、template が container のものである stack のうち、宣言に無い container のもの |
+| RDS cluster | managed な `[rds]` の宣言が無いときに、`<prefix>aurora` という cluster が在るか |
+| backup plan | 宣言済みの DB に対応しない `<prefix>backup-rds` / `<prefix>backup-dsql` / `<prefix>dsql-backup`（旧形式）が在るか |
+
+- container の stack は、stack 名と template の種類からの推定です（所有を示すタグはありません）。消す前に、警告に出た stack 名を確かめてください。
+- VPC・DSQL cluster・CloudFront や inbound の stack・0.29.0 より前の形式の container stack（`<stage>-<project>-container`）は見ません。
+- 調べる権限が無いときは「確認できませんでした」の警告を出して続けます（status / deploy は失敗しません）。stack の一覧（`cloudformation:ListStacks`）は deployer の権限に含まれますが、`rds:DescribeDBClusters` と `backup:ListBackupPlans` は、`[rds]` / `[dsql]` の宣言が無い project の `pocket permissions list` には出ません。警告に出た Action を deployer に足して再実行すると確認できます。
+
+警告が出たときの対処は[リソースの撤去手順](#リソースの撤去手順)を参照してください。
+
 ### pocket destroy
 
 ステージの全リソースを一括削除します。
@@ -231,8 +245,9 @@ pocket destroy --stage=dev
 `pocket.toml` の宣言を消しても、既存リソースは削除されません。deploy / destroy は
 現在の宣言を対象にするため、宣言を先に消すと削除対象にも載らなくなり、課金が続きます。
 リソースを撤去するときは **宣言を残して削除を完了し、その後で宣言を外します**。
-現状、未宣言リソースの自動検知・自動削除は行いません（宣言を先に外してしまったときは、
-宣言を戻してから削除します）。
+宣言を先に外してしまったリソースのうち、container の stack・RDS cluster・backup plan は
+`pocket status` と deploy の最後が検知して警告します（自動では削除しません。対処は下の
+「status / deploy が残りを警告したとき」）。VPC などは検知しないので、外す前にこの手順に従ってください。
 
 container を 1 つだけ外す場合（`main` は外す container 名、`live` は任意のステージ名の例）:
 
@@ -283,7 +298,24 @@ RDS と VPC を使わなくなる場合:
 | backup のサービスロール | DSQL の plan と共有するため、`pocket destroy`（ステージ全体）だけが削除します |
 | CodeBuild の project と role | container が共有するため、`--container` 付きの削除では残します |
 
-宣言を既に外した場合は、元と同じ ref・namespace・region・識別子の宣言を復元して
+#### status / deploy が残りを警告したとき
+
+`pocket status` と deploy の最後に「宣言 (pocket.toml) に無い … が残っています」と出たら、
+宣言を先に外したリソースが AWS に残っています。どの種類も、**宣言を戻す → 削除する →
+AWS 上で削除を確認する → 宣言を外す** の順で対処します（`live` は任意のステージ名の例）。
+
+| 警告に出たもの | 対処 |
+|---|---|
+| container の stack（`<stage>-<project>-container-<名前>`） | 警告に出た stack 名が自分の container のものかを確かめ、`[container.<名前>]` を宣言に戻して `pocket resource container destroy --stage=live --container=<名前>` を実行します（上の「container を 1 つだけ外す場合」と同じ） |
+| RDS cluster（`<prefix>aurora`） | 元と同じ `[rds]`（と `[vpc]`）を宣言に戻して `pocket resource rds destroy --stage=live` を実行します。VPC も使わなくなるなら、続けて `pocket resource vpc destroy --stage=live`（上の「RDS と VPC を使わなくなる場合」の手順 2 以降） |
+| backup plan `<prefix>backup-rds` | 元と同じ `[rds]` を宣言に戻して `pocket resource rds destroy --stage=live` を実行します（cluster が既に無くても plan / selection を削除します） |
+| backup plan `<prefix>backup-dsql` / `<prefix>dsql-backup` | pocket のコマンドでは消せません。AWS Backup で selection → plan の順に削除します（recovery point と vault は残ります） |
+
+「確認できませんでした (権限不足)」と出たときは、残っているかどうかを調べられていません。
+警告に出た Action（`rds:DescribeDBClusters` / `backup:ListBackupPlans` など）を deployer に足して、
+`pocket status` を再実行してください。
+
+VPC は検知されません。宣言を既に外した場合は、元と同じ ref・namespace・region・識別子の宣言を復元して
 削除してください。VPC 名は ref と namespace から決まり、stage 名を含みません。
 `--stage` は対象設定の選択であり、VPC を stage 別に作り直す指定ではありません。
 

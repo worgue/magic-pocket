@@ -20,12 +20,14 @@ use serde_json::{Map, Value as Json};
 use super::alerts::{self, Subscription};
 use super::container::{self as container_status, HandlerState};
 use super::inbound::{self as inbound_rules, ActiveRuleSet};
+use super::orphans::{self, Lookups};
 use super::rds::{self as rds_status, ClusterPhase, ClusterState};
 use super::report::Evaluator;
 use super::resource::Resource;
 use super::sink::Sink;
 use super::{dsql as dsql_status, s3 as s3_status};
 use crate::aws_util::{has_code, sdk_error};
+use crate::deploy::backup::AwsBackup;
 use crate::deploy::secret_store::{read_managed, ManagedSecrets};
 use crate::deploy::template_secrets;
 use crate::stack::cloudfront::{self, CloudFrontInputs};
@@ -491,10 +493,19 @@ impl<'a> AwsEvaluator<'a> {
     // ---- RDS ----
 
     pub(crate) async fn rds_cluster(&self, rds: &RdsContext) -> Result<Option<ClusterState>> {
-        let client = aws_sdk_rds::Client::new(&self.config(&rds.region));
+        self.rds_cluster_by_id(&rds.region, &rds.cluster_identifier)
+            .await
+    }
+
+    async fn rds_cluster_by_id(
+        &self,
+        region: &str,
+        identifier: &str,
+    ) -> Result<Option<ClusterState>> {
+        let client = aws_sdk_rds::Client::new(&self.config(region));
         let response = client
             .describe_db_clusters()
-            .db_cluster_identifier(&rds.cluster_identifier)
+            .db_cluster_identifier(identifier)
             .send()
             .await;
         let response = match response {
@@ -790,6 +801,44 @@ impl<'a> AwsEvaluator<'a> {
         Ok(())
     }
 
+    /// 宣言に無いのに残っている container の stack・RDS cluster・backup plan を警告する
+    /// (status と deploy の最後。残っていなければ何も出さない)。
+    ///
+    /// 取得の error は警告にして続ける (検査のせいで status / deploy を失敗にしない)
+    pub async fn orphan_warnings(&self, sink: &mut dyn Sink) -> Result<()> {
+        let Some(targets) = orphans::targets(self.ctx)? else {
+            return Ok(());
+        };
+        let region = targets.region.as_str();
+        let stacks = CfnClient::new(&self.sdk, region).list_stacks().await;
+        let rds_cluster_exists = match targets.rds_cluster.as_deref() {
+            Some(id) => Some(
+                self.rds_cluster_by_id(region, id)
+                    .await
+                    .map(|cluster| cluster.is_some()),
+            ),
+            None => None,
+        };
+        let backup_plan_names = if targets.backup_plans.is_empty() {
+            None
+        } else {
+            let backup = AwsBackup {
+                sdk: &self.sdk,
+                region,
+            };
+            Some(backup.plan_names().await)
+        };
+        let lookups = Lookups {
+            stacks,
+            rds_cluster_exists,
+            backup_plan_names,
+        };
+        for line in orphans::report(&self.ctx.stage, &targets, lookups) {
+            sink.warning(&line);
+        }
+        Ok(())
+    }
+
     pub async fn inbound_details(&mut self, sink: &mut dyn Sink) -> Result<()> {
         let ctx = self.ctx;
         for (name, inlet) in ctx.inbound.iter() {
@@ -961,7 +1010,8 @@ impl Evaluator for AwsEvaluator<'_> {
 
     async fn tail(&mut self, sink: &mut dyn Sink) -> Result<()> {
         self.alert_lines(sink).await?;
-        self.inbound_details(sink).await
+        self.inbound_details(sink).await?;
+        self.orphan_warnings(sink).await
     }
 }
 

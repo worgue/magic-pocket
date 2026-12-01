@@ -3,6 +3,7 @@
 //! - [`resource`]: resource の並び (deploy と同じ順)
 //! - [`report`]: 表示 (順・文言・出力先)。判定は [`report::Evaluator`] 越しに呼ぶ
 //! - [`aws`]: AWS / HTTP から状態を取る本番の Evaluator
+//! - [`orphans`]: 宣言に無いのに残っているリソースの検出。status と deploy の最後に警告する
 //! - それ以外: resource ごとの判定 (取得した事実から status を決める純関数)
 
 pub(crate) mod alerts;
@@ -10,6 +11,7 @@ pub(crate) mod aws;
 pub(crate) mod container;
 pub mod dsql;
 pub(crate) mod inbound;
+pub(crate) mod orphans;
 pub mod rds;
 pub(crate) mod report;
 pub(crate) mod resource;

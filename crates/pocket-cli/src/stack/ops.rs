@@ -16,9 +16,10 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Result};
 use aws_sdk_cloudformation::error::{ProvideErrorMetadata, SdkError};
-use aws_sdk_cloudformation::types::{Capability, Tag};
+use aws_sdk_cloudformation::types::{Capability, StackStatus, Tag};
 
 use super::{StackOutputs, StackTemplate};
+use crate::aws_util::sdk_error;
 
 /// template の hash を載せる stack のタグ
 pub const TEMPLATE_HASH_TAG: &str = "pocket:template_hash";
@@ -315,6 +316,32 @@ impl CfnClient {
         Self {
             client: aws_sdk_cloudformation::Client::from_conf(config),
         }
+    }
+
+    /// region に在る stack の (名前, template の Description)。削除済みは含めない
+    pub async fn list_stacks(&self) -> Result<Vec<(String, Option<String>)>> {
+        let statuses: Vec<StackStatus> = StackStatus::values()
+            .iter()
+            .filter(|status| **status != "DELETE_COMPLETE")
+            .map(|status| StackStatus::from(*status))
+            .collect();
+        let mut pages = self
+            .client
+            .list_stacks()
+            .set_stack_status_filter(Some(statuses))
+            .into_paginator()
+            .send();
+        let mut stacks = Vec::new();
+        while let Some(page) = pages.next().await {
+            let page = page.map_err(|e| sdk_error("cloudformation list_stacks", &e))?;
+            for summary in page.stack_summaries() {
+                stacks.push((
+                    summary.stack_name().unwrap_or_default().to_string(),
+                    summary.template_description().map(str::to_string),
+                ));
+            }
+        }
+        Ok(stacks)
     }
 
     pub async fn create(&self, stack: &StackTemplate) -> Result<()> {
