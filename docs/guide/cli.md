@@ -308,7 +308,7 @@ AWS 上で削除を確認する → 宣言を外す** の順で対処します�
 |---|---|
 | container の stack（`<stage>-<project>-container-<名前>`） | 警告に出た stack 名が自分の container のものかを確かめ、`[container.<名前>]` を宣言に戻して `pocket resource container destroy --stage=live --container=<名前>` を実行します（上の「container を 1 つだけ外す場合」と同じ） |
 | RDS cluster（`<prefix>aurora`） | 元と同じ `[rds]`（と `[vpc]`）を宣言に戻して `pocket resource rds destroy --stage=live` を実行します。VPC も使わなくなるなら、続けて `pocket resource vpc destroy --stage=live`（上の「RDS と VPC を使わなくなる場合」の手順 2 以降） |
-| backup plan `<prefix>backup-rds` | 元と同じ `[rds]` を宣言に戻して `pocket resource rds destroy --stage=live` を実行します（cluster が既に無くても plan / selection を削除します） |
+| backup plan `<prefix>backup-rds` | 元と同じ `[rds]`（と `[vpc]`。`[rds]` の読み込みに要ります）を宣言に戻して `pocket resource rds destroy --stage=live` を実行します（cluster が既に無くても plan / selection を削除します） |
 | backup plan `<prefix>backup-dsql` / `<prefix>dsql-backup` | pocket のコマンドでは消せません。AWS Backup で selection → plan の順に削除します（recovery point と vault は残ります） |
 
 「確認できませんでした (権限不足)」と出たときは、残っているかどうかを調べられていません。

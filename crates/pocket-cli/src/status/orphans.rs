@@ -130,7 +130,7 @@ fn orphan_lines(stage: &str, orphan: &Orphan) -> [String; 2] {
         Orphan::BackupPlan { name } if name.ends_with("backup-rds") => [
             format!("宣言 (pocket.toml) に無い backup plan が残っています: {name}"),
             format!(
-                "  消すには: 元と同じ [rds] を宣言に戻して \
+                "  消すには: 元と同じ [rds] (と [vpc]) を宣言に戻して \
                  `pocket resource rds destroy --stage={stage}` を実行します \
                  (cluster が既に無くても plan を削除します)"
             ),
@@ -392,7 +392,7 @@ mod tests {
                 "  消すには: 元と同じ [rds] (と [vpc]) を宣言に戻して \
                  `pocket resource rds destroy --stage=dev` を実行します",
                 "宣言 (pocket.toml) に無い backup plan が残っています: dev-myprj-backup-rds",
-                "  消すには: 元と同じ [rds] を宣言に戻して \
+                "  消すには: 元と同じ [rds] (と [vpc]) を宣言に戻して \
                  `pocket resource rds destroy --stage=dev` を実行します \
                  (cluster が既に無くても plan を削除します)",
                 "宣言 (pocket.toml) に無い backup plan が残っています: dev-myprj-backup-dsql",
