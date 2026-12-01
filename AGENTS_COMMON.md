@@ -17,8 +17,8 @@ agent 非依存の指示はすべてここに書きます (Claude / Codex 固有
 このリポジトリは公開されている。tracked ファイル (docs / コード / テスト / example の
 `pocket.toml` / workflow のコメントを含む) に、**法人名・個人名・社内ツール名・内部 URL /
 ARN・実ドメイン・メールアドレス**を書かないこと。pre-push の gitleaks (scan-leaks) が
-denylist で検出して push を止める (全履歴スキャンなので、過去 commit に混ぜた場合は
-commit の書き直しが要る)。
+denylist で検出して push を止める (push する差分の commit を全部走査するので、未 push の
+commit に混ぜた場合は commit の書き直しが要る)。
 
 - docs / tests の例に組織名や namespace が要るときは `platform` / `myorg` のような中立語を使う
 - example の `pocket.toml` で実値が要る項目 (domain / email / `[iam] namespace` 等) は
@@ -209,9 +209,10 @@ forge の VM (コンテナ) はメモリの上限が約 4GB で、超えても O
 ## 検査の置き場所 (pre-commit / pre-push / CI)
 
 - **pre-commit** (commit 毎、数秒): ruff / ruff format / pyright / `cargo fmt --check` 等の軽い検査
-- **pre-push**: gitleaks (scan-leaks) だけ。push は数秒で終わる
+- **pre-push**: gitleaks (scan-leaks) だけ。push する差分を走査し、push は数秒で終わる
 - **CI の `test` workflow** (`.github/workflows/test.yml`、dev push と PR で起動):
-  semgrep (`just semgrep-all`) / clippy (`just lint-rust`) / pytest + cargo test (`just test`)。
+  gitleaks (全履歴・標準ルール。誤検知は `.gitleaksignore`) / semgrep (`just semgrep-all`) /
+  clippy (`just lint-rust`) / pytest + cargo test (`just test`)。
   push しただけでは検査が終わっていないので、区切り (リリース・main への ff・完了報告) の前に
   `gh run list --workflow test.yml --branch dev` で対象 commit の結果を確かめる。
   dev が一時的に赤になるのは許容するが、赤のまま tag や main へ進めない

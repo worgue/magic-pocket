@@ -7,3 +7,12 @@ e42056f7cdc6bb9dead149f5ad8d1562d174acb1:tests/test_spa_auth.py:generic-api-key:
 # 著者連絡先 (意図的な公開情報)
 615d05ae11a7fdc5e2499b59eb1ffb58c5cbdccd:pyproject.toml:org-vocab:7
 9dce4801ee393c098be8165e055643d4f0c69aff:pyproject.toml:org-vocab:7
+
+# 過去の履歴で受け入れた検知 (2026-11 の全履歴 scan)
+3538dfe8f07034284dc61b967ff186992002bf36:AGENTS_COMMON.md:org-vocab:28
+3538dfe8f07034284dc61b967ff186992002bf36:docs/releasing.md:org-vocab:28
+7cfcfd03364922c510a7e7176b1890cbef641191:packages/magic-pocket-cli/pocket_cli/migrations.py:org-vocab:192
+96550b4dfac5e58bdb1f18daf3d8e4fea216b398:.gitignore:org-vocab:33
+96550b4dfac5e58bdb1f18daf3d8e4fea216b398:.gitignore:org-vocab:34
+417a295ad3fcb2360d20d056c4ce32e0194d1f80:tests/test_basic_auth.py:org-vocab:116
+417a295ad3fcb2360d20d056c4ce32e0194d1f80:tests/test_basic_auth.py:org-vocab:119
