@@ -1661,6 +1661,13 @@ class Iam(BaseModel):
     """
 
 
+RDS_WITHOUT_VPC_CONTAINER_ADVISORY = (
+    "[rds] を使える VPC 内の container がありません。撤去の途中なら "
+    "`pocket resource rds destroy` → `pocket resource vpc destroy` の後に "
+    "[rds] / [vpc] の宣言を外してください。この状態の deploy は RDS を新しく作りません"
+)
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -2091,13 +2098,6 @@ class Settings(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def check_rds_requires_container_vpc(self):
-        if self.rds and self.rds.vpc:
-            if not any(c.vpc for c in self.container.values()):
-                raise ValueError("rds requires container with VPC")
-        return self
-
-    @model_validator(mode="after")
     def check_rds_database_url_requires_vpc(self):
         """VPC 外 container は [rds] に到達できず POCKET_RDS_* も注入されない (KN2035)。
 
@@ -2182,6 +2182,11 @@ class Settings(BaseModel):
                 message = route.double_prefix_advisory()
                 if message:
                     echo.warning(message)
+        if self.rds and self.rds.vpc:
+            if not any(c.vpc for c in self.container.values()):
+                # 検証では止めない: container を外した後も [rds] / [vpc] を宣言に
+                # 残して撤去できるようにする (未作成の RDS は deploy が作らずに止める)
+                echo.warning(RDS_WITHOUT_VPC_CONTAINER_ADVISORY)
         if self.rds:
             for name, c in self.container.items():
                 if c.vpc is None:

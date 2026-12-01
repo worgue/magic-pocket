@@ -171,6 +171,13 @@ impl Settings {
         Ok(())
     }
 
+    /// `[rds]` が VPC を持つのに、VPC 内の container が 1 つも無い (RDS を使える container が
+    /// 無い。container を外して RDS / VPC を撤去する途中の状態)
+    pub fn rds_without_vpc_container(&self) -> bool {
+        self.rds.as_ref().is_some_and(|r| r.vpc.is_some())
+            && !self.container.values().any(|c| c.vpc.is_some())
+    }
+
     /// 検証は通ったが知らせたいこと (Python の `_emit_advisories`)
     pub(crate) fn advisories(&self) -> Vec<crate::Advisory> {
         let mut out = Vec::new();
@@ -180,6 +187,17 @@ impl Settings {
                     out.push(crate::Advisory { message });
                 }
             }
+        }
+        // 検証では止めない: container を外した後も [rds] / [vpc] を宣言に残して撤去できる
+        // ようにする (未作成の RDS は deploy が作らずに止める)
+        if self.rds_without_vpc_container() {
+            out.push(crate::Advisory {
+                message: "[rds] を使える VPC 内の container がありません。撤去の途中なら \
+                          `pocket resource rds destroy` → `pocket resource vpc destroy` の後に \
+                          [rds] / [vpc] の宣言を外してください。この状態の deploy は RDS を\
+                          新しく作りません"
+                    .to_string(),
+            });
         }
         if self.rds.is_some() {
             for (name, c) in self.container.iter() {
@@ -323,7 +341,7 @@ impl Settings {
         Ok(())
     }
 
-    /// check_rds_vpc と check_rds_requires_container_vpc
+    /// check_rds_vpc
     fn check_rds_vpc(&self) -> Result<(), SettingsError> {
         let Some(vpc) = self.rds.as_ref().and_then(|r| r.vpc.as_ref()) else {
             return Ok(());
@@ -332,12 +350,6 @@ impl Settings {
             return Err(SettingsError::value(
                 Vec::new(),
                 "rds requires vpc with at least 2 zone_suffixes (DB Subnet Group needs 2+ AZs)",
-            ));
-        }
-        if !self.container.values().any(|c| c.vpc.is_some()) {
-            return Err(SettingsError::value(
-                Vec::new(),
-                "rds requires container with VPC",
             ));
         }
         Ok(())

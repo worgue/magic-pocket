@@ -61,21 +61,35 @@ def test_rds_requires_2_azs_when_managed():
         )
 
 
-def test_rds_requires_awscontainer_vpc():
-    """RDS には awscontainer + vpc が必須"""
-    with pytest.raises(ValueError, match="rds requires container with VPC"):
-        Settings.model_validate(
-            {
-                "stage": "dev",
-                "general": {
-                    "region": "ap-northeast-1",
-                    "project_name": "testprj",
-                    "stages": ["dev"],
-                },
-                "vpc": {"ref": "main", "zone_suffixes": ["a", "c"]},
-                "rds": {"vpc": {"ref": "main", "zone_suffixes": ["a", "c"]}},
-            }
-        )
+def test_rds_without_vpc_container_is_allowed_with_advisory(
+    tmp_path, monkeypatch, capsys
+):
+    """VPC 内の container が無くても [rds] / [vpc] を宣言に残せる (撤去の途中)。
+
+    検証では止めず、読み込みのときに 1 回だけ警告する。
+    """
+    toml = tmp_path / "pocket.toml"
+    toml.write_text(
+        """
+[general]
+region = "ap-northeast-1"
+project_name = "testprj"
+stages = ["dev"]
+
+[vpc]
+ref = "main"
+zone_suffixes = ["a", "c"]
+
+[rds]
+"""
+    )
+    monkeypatch.chdir(tmp_path)
+    settings = Settings.from_toml(stage="dev")
+    assert settings.rds is not None and settings.rds.vpc is not None
+    assert not settings.container
+    err = capsys.readouterr().err
+    assert err.count("[rds] を使える VPC 内の container がありません") == 1
+    assert "vpc destroy" in err
 
 
 def test_rds_none_when_not_configured(use_toml):

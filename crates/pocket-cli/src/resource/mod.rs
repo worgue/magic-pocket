@@ -176,10 +176,17 @@ pub enum ContainerCommand {
     ///
     /// トップレベル `pocket destroy` と同じ実装を使う (共有 ECR の削除ガード /
     /// stack 削除完了待ち / CodeBuild / log group 掃除を含む)
+    ///
+    /// `--container` を付けると、その container だけを消す (stack / ECR / log group。
+    /// CodeBuild・project 共有の secret・他の container は残す)。省略すると全 container と
+    /// 共有リソースを消す
     Destroy {
         #[command(flatten)]
         stage: Stage,
-        /// pocket managed secret も削除する
+        /// この container だけを削除する (省略すると全 container と共有リソース)
+        #[arg(long = "container")]
+        container: Option<String>,
+        /// pocket managed secret も削除する (`--container` のときは、その container の分だけ)
         #[arg(long)]
         with_secrets: bool,
         /// 確認プロンプトをスキップ

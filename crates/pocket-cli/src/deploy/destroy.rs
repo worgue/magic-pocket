@@ -7,7 +7,7 @@
 //! で、削除中の stack は完了を待つだけにする
 
 use anyhow::{bail, Result};
-use magic_pocket_settings::context::{ContainerContext, Context};
+use magic_pocket_settings::context::{ContainerContext, Context, SecretsContext};
 
 use super::interaction::Prompt;
 use super::migrations::{self, Repositories};
@@ -132,19 +132,7 @@ pub fn container_targets(ctx: &Context, facts: &Facts, with_secrets: bool) -> Ve
         return list;
     }
     for container in &facts.containers {
-        let mut parts = vec!["CFNスタック"];
-        if container.ecr_exists {
-            parts.push(if container.ecr_name_overridden {
-                "ECR は ecr_name 明示指定のため削除対象外"
-            } else {
-                "ECR"
-            });
-        }
-        list.push(format!(
-            "Container '{}' ({})",
-            container.name,
-            parts.join(" + ")
-        ));
+        list.push(container_line(container));
     }
     if facts.legacy_stack {
         list.push(format!(
@@ -169,6 +157,75 @@ pub fn container_targets(ctx: &Context, facts: &Facts, with_secrets: bool) -> Ve
     }
     if !shared.is_empty() {
         list.push(format!("Container 共有リソース ({})", shared.join(" + ")));
+    }
+    list
+}
+
+fn container_line(container: &ContainerFact) -> String {
+    let mut parts = vec!["CFNスタック"];
+    if container.ecr_exists {
+        parts.push(if container.ecr_name_overridden {
+            "ECR は ecr_name 明示指定のため削除対象外"
+        } else {
+            "ECR"
+        });
+    }
+    format!("Container '{}' ({})", container.name, parts.join(" + "))
+}
+
+/// container 1 つの secret store (shared でない managed secret の保存先) の扱い
+#[derive(Debug, Clone, Copy)]
+pub enum OwnSecretStore<'a> {
+    /// store を持たない
+    None,
+    /// その container だけの保存先 (container と一緒に消してよい)
+    Own(&'a SecretsContext),
+    /// 保存先が project 共有か他の container と同じ (`pocket_key_format` が container 名を
+    /// 含まない)。消すと残る container の secret も消えるので消さない
+    Shared(&'a SecretsContext),
+}
+
+/// 保存先 (store・region・pocket_key) が同じか
+fn same_store(a: &SecretsContext, b: &SecretsContext) -> bool {
+    a.store == b.store && a.region == b.region && a.pocket_key == b.pocket_key
+}
+
+/// `name` の container が、自分だけの secret store を持つか
+pub fn own_secret_store<'a>(ctx: &'a Context, name: &str) -> OwnSecretStore<'a> {
+    let Some(own) = ctx.container.get(name).and_then(|c| c.secrets.as_ref()) else {
+        return OwnSecretStore::None;
+    };
+    let others = ctx
+        .container
+        .iter()
+        .filter(|(other, _)| other.as_str() != name)
+        .filter_map(|(_, c)| c.secrets.as_ref())
+        .chain(ctx.secrets.as_ref());
+    for other in others {
+        if same_store(own, other) {
+            return OwnSecretStore::Shared(own);
+        }
+    }
+    OwnSecretStore::Own(own)
+}
+
+/// container を 1 つだけ消すときの削除対象 (`pocket resource container destroy --container`)。
+///
+/// 他の container が使うもの (CodeBuild・project 共有の secret・旧形式の stack) は載せない
+pub fn single_container_targets(
+    fact: &ContainerFact,
+    store: OwnSecretStore<'_>,
+    with_secrets: bool,
+) -> Vec<String> {
+    let mut list = vec![container_line(fact)];
+    list.push(format!("Container '{}' の log group", fact.name));
+    if with_secrets {
+        if let OwnSecretStore::Own(view) = store {
+            list.push(format!(
+                "Container '{}' の secrets ({})",
+                fact.name, view.pocket_key
+            ));
+        }
     }
     list
 }
@@ -959,5 +1016,106 @@ mod tests {
             ]
         );
         assert!(external_database_warnings(&vector_context("toml/rds.dev")).is_empty());
+    }
+    /// container 2 つ (`web` / `api`) がそれぞれ自分の secret store を持ち、project 共有の
+    /// store は別の保存先にある Context
+    fn two_containers_with_stores() -> Context {
+        let mut ctx = vector_context("toml/awscontainer_pocket_secrets.prod");
+        let view = ctx.secrets.clone().expect("project 共有の secret store");
+        let base = ctx.container.values().next().expect("container").clone();
+        ctx.container.0.clear();
+        for name in ["web", "api"] {
+            let mut c = base.clone();
+            c.name = name.to_string();
+            let mut own = view.clone();
+            own.pocket_key = format!("{}-{name}", view.pocket_key);
+            c.secrets = Some(own);
+            ctx.container.insert(name, c);
+        }
+        ctx
+    }
+
+    #[test]
+    fn test_single_container_targets_leave_shared_resources_out() {
+        let ctx = two_containers_with_stores();
+        let fact = ContainerFact {
+            name: "web".to_string(),
+            ecr_exists: true,
+            ecr_name_overridden: false,
+        };
+        let store = own_secret_store(&ctx, "web");
+        let OwnSecretStore::Own(view) = store else {
+            panic!("{store:?}");
+        };
+        // secret は --with-secrets のときだけ載せる
+        assert_eq!(
+            single_container_targets(&fact, store, false),
+            [
+                "Container 'web' (CFNスタック + ECR)",
+                "Container 'web' の log group"
+            ]
+        );
+        let list = single_container_targets(&fact, store, true);
+        assert_eq!(
+            list.last().unwrap(),
+            &format!("Container 'web' の secrets ({})", view.pocket_key)
+        );
+        // 保存先が共有のときは --with-secrets でも載せない。CodeBuild・旧形式・共有の
+        // secret は、どの場合も載らない
+        for store in [OwnSecretStore::Shared(view), OwnSecretStore::None] {
+            let list = single_container_targets(&fact, store, true);
+            assert_eq!(list.len(), 2, "{list:?}");
+            assert!(!list
+                .iter()
+                .any(|t| t.contains("共有") || t.contains("旧形式")));
+        }
+    }
+
+    #[test]
+    fn test_own_secret_store_is_shared_when_destination_overlaps() {
+        let ctx = two_containers_with_stores();
+        // 他の container・project 共有の保存先と重ならなければ、自分だけのもの
+        assert!(matches!(
+            own_secret_store(&ctx, "web"),
+            OwnSecretStore::Own(_)
+        ));
+        let own_key = ctx.container.get("web").unwrap().secrets.as_ref().unwrap();
+        let own_key = own_key.pocket_key.clone();
+
+        // project 共有と同じ保存先 (pocket_key_format に container 名が無い) なら消さない
+        let mut shared = ctx.clone();
+        shared.secrets.as_mut().unwrap().pocket_key = own_key.clone();
+        assert!(matches!(
+            own_secret_store(&shared, "web"),
+            OwnSecretStore::Shared(_)
+        ));
+
+        // 他の container と同じ保存先でも消さない
+        let mut overlap = ctx.clone();
+        let api = overlap.container.get_mut("api").unwrap();
+        api.secrets.as_mut().unwrap().pocket_key = own_key;
+        assert!(matches!(
+            own_secret_store(&overlap, "web"),
+            OwnSecretStore::Shared(_)
+        ));
+        // pocket_key が同じでも、region が違えば別の保存先
+        let api = overlap.container.get_mut("api").unwrap();
+        api.secrets.as_mut().unwrap().region = "elsewhere-1".to_string();
+        assert!(matches!(
+            own_secret_store(&overlap, "web"),
+            OwnSecretStore::Own(_)
+        ));
+
+        // store を持たない container・宣言に無い名前
+        let mut none = ctx.clone();
+        none.container.get_mut("web").unwrap().secrets = None;
+        assert!(matches!(
+            own_secret_store(&none, "web"),
+            OwnSecretStore::None
+        ));
+        assert!(matches!(
+            own_secret_store(&ctx, "nope"),
+            OwnSecretStore::None
+        ));
     }
 }

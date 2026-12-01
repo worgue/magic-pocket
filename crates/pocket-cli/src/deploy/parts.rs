@@ -496,6 +496,7 @@ pub async fn run(part: DeployPart) -> Result<()> {
         DeployPart::RdsCreate { stage } => {
             let (ctx, _) = load_context(&stage)?;
             let rds = rds_context(&ctx)?;
+            super::rds::ensure_creatable(&ctx)?;
             let (aws, stacks, values) = rds_env(&sdk, &rds.region);
             rds_deploy(&aws, &stacks, &values)
                 .create(rds, &mut sink)

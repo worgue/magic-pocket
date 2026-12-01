@@ -525,4 +525,24 @@ mod tests {
              (static/...) になり、S3 を直接操作する運用で prefix が直感的になります。"
         );
     }
+    #[test]
+    fn test_rds_without_vpc_container_is_an_advisory() {
+        // container を外して RDS / VPC を撤去する途中: 検証では止めず、警告だけ出す
+        let text = format!("{BASE}[vpc]\nref = \"main\"\nzone_suffixes = [\"a\", \"c\"]\n[rds]\n");
+        let ctx = LoadContext {
+            project_name_fallback: "prj".to_string(),
+        };
+        let (settings, advisories) = Settings::from_parts(&text, "dev", &ctx).unwrap();
+        assert!(settings.rds_without_vpc_container());
+        assert_eq!(advisories.len(), 1);
+        assert!(advisories[0]
+            .message
+            .starts_with("[rds] を使える VPC 内の container がありません。"));
+
+        // VPC 内の container があれば出さない
+        let text = format!("{text}[container.a]\ndockerfile_path = \"D\"\n");
+        let (settings, advisories) = Settings::from_parts(&text, "dev", &ctx).unwrap();
+        assert!(!settings.rds_without_vpc_container());
+        assert!(advisories.is_empty());
+    }
 }

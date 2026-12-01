@@ -284,7 +284,7 @@ impl<A: BackupApi> BackupDeploy<'_, A> {
     ///
     /// 宣言の有無によらず、stage に在りうる全ての plan 名を探す
     pub async fn delete(&self, backup: &BackupContext, sink: &mut dyn Sink) -> Result<()> {
-        self.delete_plans(backup, sink).await?;
+        self.delete_plans(&backup.cleanup_plan_names, sink).await?;
         // external の role は利用者の持ち物なので消さない
         if backup.external_roles {
             return Ok(());
@@ -303,8 +303,33 @@ impl<A: BackupApi> BackupDeploy<'_, A> {
         }
     }
 
-    async fn delete_plans(&self, backup: &BackupContext, sink: &mut dyn Sink) -> Result<()> {
-        for plan_name in &backup.cleanup_plan_names {
+    /// RDS 用の plan / selection だけを消す (`pocket resource rds destroy`)。
+    ///
+    /// サービスロールは DSQL の plan と共有なので消さない (stage 全体の [`Self::delete`] が
+    /// 消す)。vault と recovery point も残す。`[backup.rds]` を宣言していない project は
+    /// backup の権限を持たないので、確認できないときは警告して続ける (cluster の削除は
+    /// 止めない)
+    pub async fn delete_rds_plans(
+        &self,
+        backup: &BackupContext,
+        sink: &mut dyn Sink,
+    ) -> Result<()> {
+        let names = rds_plan_names(backup);
+        if !self.delete_plans(&names, sink).await? {
+            sink.warning(&format!(
+                "RDS 用の backup plan ({}) が残っている場合、スケジュールは残ります。\
+                 [backup.rds] を宣言に戻して権限を付け直すか、AWS Backup のコンソールから\
+                 削除してください。",
+                names.join(", ")
+            ));
+        }
+        Ok(())
+    }
+
+    /// `names` の plan を、在れば selection ごと消す。plan を確認する権限が無ければ警告して
+    /// `false` を返す (残りも確認できないので打ち切る)
+    async fn delete_plans(&self, names: &[String], sink: &mut dyn Sink) -> Result<bool> {
+        for plan_name in names {
             let plan_id = match self.api.find_plan_id(plan_name).await {
                 Err(error) if denied(&error, &[ACCESS_DENIED]) => {
                     sink.warning(
@@ -312,7 +337,7 @@ impl<A: BackupApi> BackupDeploy<'_, A> {
                          (backup:ListBackupPlans)。plan が残っている場合は手動で \
                          削除してください。",
                     );
-                    return Ok(());
+                    return Ok(false);
                 }
                 found => found?,
             };
@@ -322,7 +347,7 @@ impl<A: BackupApi> BackupDeploy<'_, A> {
             self.delete_plan(&plan_id).await?;
             sink.log(&format!("Deleted backup plan: {plan_name}"));
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -558,6 +583,16 @@ impl BackupApi for AwsBackup<'_> {
             .map_err(|e| sdk_error("backup delete_backup_selection", &e))?;
         Ok(())
     }
+}
+
+/// stage に在りうる plan のうち、RDS 用のもの (`<prefix>backup-rds`)
+fn rds_plan_names(backup: &BackupContext) -> Vec<String> {
+    backup
+        .cleanup_plan_names
+        .iter()
+        .filter(|name| name.ends_with("backup-rds"))
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]
@@ -1059,5 +1094,53 @@ mod tests {
         let api = FakeBackup::default();
         run(BackupDeploy { api: &api }.delete(&external, &mut sink)).expect("delete");
         assert!(!api.writes().iter().any(|w| w.starts_with("delete_role")));
+    }
+    #[test]
+    fn test_delete_rds_plans_keeps_dsql_plan_and_role() {
+        let backup = backup();
+        let api = FakeBackup::default();
+        ensure(&api, &backup, &["dsql", "rds"]);
+        api.calls.borrow_mut().clear();
+        let rds = rds_plan_names(&backup);
+        assert_eq!(rds.len(), 1, "{:?}", backup.cleanup_plan_names);
+        let mut sink = Recorded::default();
+        run(BackupDeploy { api: &api }.delete_rds_plans(&backup, &mut sink)).expect("delete");
+        // RDS 用の plan (と selection) だけが消え、DSQL の plan・共有の role・vault は残る
+        let writes = api.writes();
+        assert!(writes.iter().any(|w| w.starts_with("delete_plan")));
+        assert!(!writes.iter().any(|w| w.starts_with("delete_role")));
+        assert_eq!(api.plans.borrow().len(), 1);
+        assert!(*api.vault.borrow());
+        assert!(sink
+            .0
+            .iter()
+            .any(|r| r.2 == format!("Deleted backup plan: {}", rds[0])));
+        assert!(warnings(&sink).is_empty());
+
+        // もう一度呼んでも何もしない (plan が無い)
+        api.calls.borrow_mut().clear();
+        run(BackupDeploy { api: &api }.delete_rds_plans(&backup, &mut sink)).expect("delete");
+        assert!(api.writes().is_empty());
+    }
+
+    #[test]
+    fn test_delete_rds_plans_names_the_plan_when_denied() {
+        // [backup.rds] を外した後は backup の権限が無い: 止めずに、残る plan の名前を知らせる
+        let backup = backup();
+        let api = FakeBackup {
+            deny: vec![("find_plan_id", ACCESS_DENIED)],
+            ..Default::default()
+        };
+        let mut sink = Recorded::default();
+        run(BackupDeploy { api: &api }.delete_rds_plans(&backup, &mut sink)).expect("delete");
+        let warned = warnings(&sink);
+        assert_eq!(warned.len(), 2);
+        assert!(
+            warned[1].contains(&rds_plan_names(&backup)[0]),
+            "{}",
+            warned[1]
+        );
+        assert!(warned[1].contains("[backup.rds] を宣言に戻して"));
+        assert!(api.writes().is_empty());
     }
 }

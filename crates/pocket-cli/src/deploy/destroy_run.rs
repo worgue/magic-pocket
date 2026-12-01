@@ -3,11 +3,12 @@
 
 use anyhow::{Context as _, Result};
 use aws_config::SdkConfig;
-use magic_pocket_settings::context::{Context, VpcContext};
+use magic_pocket_settings::context::{ContainerContext, Context, VpcContext};
 
 use super::backup::{AwsBackup, BackupApi as _, BackupDeploy};
 use super::destroy::{
-    self, ContainerFact, DestroyOps, DestroyOptions, Facts, RecoveryPoints, Step, VpcFact,
+    self, ContainerFact, DestroyOps, DestroyOptions, Facts, OwnSecretStore, RecoveryPoints, Step,
+    VpcFact,
 };
 use super::edge::{EdgeDeploy, EdgeWaits, EDGE_REGION};
 use super::efs::{self, AwsEfs};
@@ -73,8 +74,11 @@ pub async fn run(args: DestroyArgs) -> Result<()> {
 ///
 /// `pocket destroy` と同じ手順 (stack の削除完了待ち・共有 ECR の保護・CodeBuild・
 /// log group の掃除) を使う。secret は `with_secrets` のときだけ消す
+///
+/// `container` を指定すると、その container だけを消す ([`destroy_one_container`])
 pub async fn destroy_containers(
     stage: &str,
+    container: Option<&str>,
     with_secrets: bool,
     yes: bool,
     sink: &mut dyn Sink,
@@ -90,6 +94,11 @@ pub async fn destroy_containers(
         ctx,
         prompt: Interaction { assume_yes: yes },
     };
+    if let Some(name) = container {
+        return ops
+            .destroy_one_container(stage, name, with_secrets, sink)
+            .await;
+    }
     let facts = ops.container_facts().await?;
     let targets = destroy::container_targets(&ops.ctx, &facts, with_secrets);
     if targets.is_empty() {
@@ -126,14 +135,20 @@ struct AwsDestroy {
     prompt: Interaction,
 }
 
-/// container が使う VPC (container 名の順。名前の重複を除く)
-fn container_vpcs(ctx: &Context) -> Vec<&VpcContext> {
+/// stage が使う VPC (container 名の順、最後に `[rds]` の VPC。名前の重複を除く)。
+///
+/// VPC 内の container を全部外して `[rds]` / `[vpc]` だけを残した宣言でも、RDS の VPC が
+/// 対象に入る
+fn stage_vpcs(ctx: &Context) -> Vec<&VpcContext> {
     let mut names: Vec<&String> = ctx.container.keys().collect();
     names.sort();
+    let container_vpcs = names
+        .into_iter()
+        .filter_map(|name| ctx.container.get(name).and_then(|c| c.vpc.as_ref()));
+    let rds_vpc = ctx.rds.as_ref().and_then(|rds| rds.vpc.as_ref());
     let mut vpcs: Vec<&VpcContext> = Vec::new();
-    for name in names {
-        let vpc = ctx.container.get(name).and_then(|c| c.vpc.as_ref());
-        if let Some(vpc) = vpc.filter(|vpc| !vpcs.iter().any(|known| known.name == vpc.name)) {
+    for vpc in container_vpcs.chain(rds_vpc) {
+        if !vpcs.iter().any(|known| known.name == vpc.name) {
             vpcs.push(vpc);
         }
     }
@@ -263,7 +278,7 @@ impl AwsDestroy {
         }
 
         let efs_api = AwsEfs { sdk };
-        for vpc in container_vpcs(ctx) {
+        for vpc in stage_vpcs(ctx) {
             if !vpc.manage {
                 facts.vpcs.push(VpcFact::default());
                 continue;
@@ -297,11 +312,91 @@ impl AwsDestroy {
         }
     }
 
+    /// container 1 つの、全 handler の log group を消す
+    async fn delete_container_log_groups(
+        &self,
+        c: &ContainerContext,
+        sink: &mut dyn Sink,
+    ) -> Result<()> {
+        for handler in c.handlers.values() {
+            let name = &handler.log_group_name;
+            if self.delete_log_group(&c.region, name).await? {
+                sink.log(&format!("Deleted log group: {name}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// 宣言済みの container を 1 つだけ消す (`pocket resource container destroy --container`)。
+    ///
+    /// stack (削除の完了待ち・DELETE_FAILED のやり直し)・ECR・log group は全体の削除と同じ
+    /// 手順を使う。他の container が使うもの (CodeBuild・project 共有の secret・旧形式の
+    /// stack) には触らない。container の宣言を外すときは、宣言を残したままこれを実行し、
+    /// 消えた後で宣言を外す
+    async fn destroy_one_container(
+        &self,
+        stage: &str,
+        name: &str,
+        with_secrets: bool,
+        sink: &mut dyn Sink,
+    ) -> Result<()> {
+        let Some(c) = self.ctx.container.get(name) else {
+            let mut defined: Vec<&str> = self.ctx.container.keys().map(String::as_str).collect();
+            defined.sort();
+            anyhow::bail!(
+                "container '{name}' は設定にありません。定義済み: {}\n\
+                 宣言を外した後の container を消すときは、宣言を戻してから実行してください。",
+                defined.join(", ")
+            );
+        };
+        let (stacks, repos) = (
+            AwsStacks { sdk: &self.sdk },
+            AwsRepositories { sdk: &self.sdk },
+        );
+        let fact = ContainerFact {
+            name: name.to_string(),
+            ecr_exists: repos.exists(&c.region, &c.ecr_name).await?,
+            ecr_name_overridden: c.ecr_name_overridden,
+        };
+        let store = destroy::own_secret_store(&self.ctx, name);
+        sink.danger("以下のリソースを削除します:");
+        for target in destroy::single_container_targets(&fact, store, with_secrets) {
+            sink.info(&format!("  - {target}"));
+        }
+        sink.danger("この操作は取り消せません！");
+        let question = format!("stage '{stage}' の container '{name}' を削除しますか？");
+        if !self.prompt.confirm(&question, false)? {
+            anyhow::bail!("Aborted!");
+        }
+        let wait = destroy::container_delete_wait();
+        destroy::destroy_container(c, &stacks, &repos, wait, sink).await?;
+        self.delete_container_log_groups(c, sink).await?;
+        if !with_secrets {
+            return Ok(());
+        }
+        match store {
+            OwnSecretStore::None => {}
+            OwnSecretStore::Own(view) => {
+                sink.log(&format!("Destroying secrets of container '{name}'..."));
+                AwsSecretStore::new(self.sdk.clone())
+                    .delete_all(view)
+                    .await?;
+                sink.success("Pocket managed secrets were deleted.");
+            }
+            OwnSecretStore::Shared(view) => sink.warning(&format!(
+                "container '{name}' の secret の保存先 ({}) は、project 共有か他の container と\
+                 同じため削除しません。",
+                view.pocket_key
+            )),
+        }
+        Ok(())
+    }
+
     async fn destroy_vpc(&self, sink: &mut dyn Sink) -> Result<()> {
         let sdk = &self.sdk;
         let stacks = AwsStacks { sdk };
         let efs_api = AwsEfs { sdk };
-        for vpc in container_vpcs(&self.ctx) {
+        for vpc in stage_vpcs(&self.ctx) {
             let name = vpc_stack::stack_name(vpc);
             let description = stacks.describe(&vpc.region, &name).await?;
             let stack_exists = cfn_status(description.as_ref())? != ResourceStatus::NoExist;
@@ -544,12 +639,7 @@ impl DestroyOps for AwsDestroy {
             }
             Step::LogGroups => {
                 for c in ctx.container.values() {
-                    for handler in c.handlers.values() {
-                        let name = &handler.log_group_name;
-                        if self.delete_log_group(&c.region, name).await? {
-                            sink.log(&format!("Deleted log group: {name}"));
-                        }
-                    }
+                    self.delete_container_log_groups(c, sink).await?;
                 }
                 Ok(())
             }
@@ -679,12 +769,25 @@ mod tests {
     }
 
     #[test]
-    fn test_container_vpcs_are_unique_by_name() {
+    fn test_stage_vpcs_are_unique_by_name() {
         let ctx = vector_context("example/example-dsql.sandbox");
-        let vpcs = container_vpcs(&ctx);
+        let vpcs = stage_vpcs(&ctx);
         let mut names: Vec<&str> = vpcs.iter().map(|vpc| vpc.name.as_str()).collect();
         let before = names.len();
         names.dedup();
         assert_eq!(names.len(), before);
+    }
+    #[test]
+    fn test_stage_vpcs_include_rds_vpc_without_containers() {
+        // VPC 内の container を外して [rds] / [vpc] だけが残る宣言 (撤去の途中) でも、
+        // stage 全体の destroy が VPC を対象にする
+        let mut ctx = vector_context("toml/rds.dev");
+        let with_container: Vec<String> = stage_vpcs(&ctx).iter().map(|v| v.name.clone()).collect();
+        assert_eq!(with_container.len(), 1);
+        ctx.container.0.clear();
+        let alone: Vec<String> = stage_vpcs(&ctx).iter().map(|v| v.name.clone()).collect();
+        assert_eq!(alone, with_container);
+        ctx.rds = None;
+        assert!(stage_vpcs(&ctx).is_empty());
     }
 }

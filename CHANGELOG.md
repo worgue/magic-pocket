@@ -4,6 +4,23 @@
 書き方は[Keep a Changelog](http://keepachangelog.com/en/1.0.0/)に基づきます。<br>
 バージョンは[Semantic Versioning](http://semver.org/spec/v2.0.0.html)に従います。
 
+## [Unreleased]
+
+### Added
+- `pocket resource container destroy --container <名前>`: 宣言済みの container を 1 つだけ削除できます
+  （stack・ECR repository・log group。`--with-secrets` でその container だけの managed secret も）。
+  CodeBuild・project 共有の secret・他の container は残ります。container を 1 つ外すときは、宣言を
+  残したままこのコマンドで削除し、その後で宣言を外します（CLI リファレンスの「リソースの撤去手順」）。
+
+### Changed
+- VPC 内の container が 1 つも無くても、`[rds]` / `[vpc]` を宣言に残せるようになりました
+  （今までは `rds requires container with VPC` の設定エラー）。container を外した後に
+  `pocket resource rds destroy` / `vpc destroy` で撤去できます。この状態では読み込みのたびに警告が出て、
+  deploy は RDS を新しく作りません（在る RDS には触りません）。
+- `pocket resource rds destroy` が、RDS 用の backup plan / selection も削除するようになりました
+  （recovery point・vault・サービスロールは残ります）。
+- `pocket destroy` が、VPC 内の container が無い宣言でも `[rds]` の VPC を削除対象に含めるようになりました。
+
 ## [0.50.0](https://github.com/worgue/magic-pocket/releases/tag/0.50.0) - 2026-11-30
 
 ### Removed

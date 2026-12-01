@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context as _, Result};
 use aws_config::SdkConfig;
-use magic_pocket_settings::context::{RdsContext, VpcContext};
+use magic_pocket_settings::context::{Context, RdsContext, VpcContext};
 use magic_pocket_settings::model::{PasswordStrategy, StoreType};
 use magic_pocket_settings::pyjson;
 use serde_json::{json, Map, Value as Json};
@@ -201,6 +201,24 @@ fn store_name(store: StoreType) -> &'static str {
 
 fn vpc(rds: &RdsContext) -> Result<&VpcContext> {
     rds.vpc.as_ref().context("vpc context is not configured")
+}
+
+/// RDS を新しく作ってよいか。VPC 内の container が 1 つも無い宣言では作らない。
+///
+/// 設定の検証はこの状態を通す (container を外した後も `[rds]` / `[vpc]` を宣言に残して
+/// 撤去できるようにするため)。ここで止めないと、撤去した後の deploy が、使う container の
+/// 無い RDS を作り直す。既に在る cluster の扱いは変えない (呼ぶのは作成の手前だけ)
+pub fn ensure_creatable(ctx: &Context) -> Result<()> {
+    let in_vpc = ctx.rds.as_ref().is_some_and(|rds| rds.vpc.is_some());
+    if in_vpc && !ctx.container.values().any(|c| c.vpc.is_some()) {
+        bail!(
+            "rds requires container with VPC: [rds] を使える VPC 内の container が無いため、\
+             RDS を作成しません。RDS を使うなら VPC 内の container を宣言してください。\
+             撤去の途中なら `pocket resource vpc destroy` まで済ませてから [rds] / [vpc] の\
+             宣言を外してください"
+        );
+    }
+    Ok(())
 }
 
 impl<A: RdsAws, K: Stacks, V: StoredValues> RdsDeploy<'_, A, K, V> {
@@ -1704,5 +1722,21 @@ mod tests {
         for (wait, attempts) in [(waits.create, 180), (waits.modify, 60), (waits.delete, 180)] {
             assert_eq!((wait.attempts, wait.interval.as_secs()), (attempts, 10));
         }
+    }
+    #[test]
+    fn test_ensure_creatable_needs_a_container_in_vpc() {
+        let mut ctx = vector_context("toml/rds.dev");
+        ensure_creatable(&ctx).unwrap();
+        // container を外して [rds] / [vpc] だけを残した宣言 (撤去の途中): 作らずに止める
+        ctx.container.0.clear();
+        let error = ensure_creatable(&ctx).unwrap_err().to_string();
+        assert!(
+            error.starts_with("rds requires container with VPC"),
+            "{error}"
+        );
+        assert!(error.contains("`pocket resource vpc destroy` まで済ませてから"));
+        // [rds] が無ければ関係しない
+        ctx.rds = None;
+        ensure_creatable(&ctx).unwrap();
     }
 }

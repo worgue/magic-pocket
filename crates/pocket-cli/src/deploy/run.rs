@@ -568,7 +568,10 @@ impl AwsOps {
                 let (aws, stacks, values) = parts::rds_env(sdk, &rds.region);
                 let deploy = parts::rds_deploy(&aws, &stacks, &values);
                 match create {
-                    true => deploy.create(rds, sink).await,
+                    true => {
+                        super::rds::ensure_creatable(&self.ctx)?;
+                        deploy.create(rds, sink).await
+                    }
                     false => deploy.update(rds, sink).await,
                 }
             }

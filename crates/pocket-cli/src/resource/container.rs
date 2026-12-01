@@ -89,11 +89,18 @@ pub async fn run(command: ContainerCommand, sink: &mut dyn Sink) -> Result<()> {
         ContainerCommand::Update(target) => super::write::container_update(&target, sink).await,
         ContainerCommand::Destroy {
             stage,
+            container,
             with_secrets,
             yes,
         } => {
-            crate::deploy::destroy_run::destroy_containers(&stage.stage, with_secrets, yes, sink)
-                .await
+            crate::deploy::destroy_run::destroy_containers(
+                &stage.stage,
+                container.as_deref(),
+                with_secrets,
+                yes,
+                sink,
+            )
+            .await
         }
         ContainerCommand::ReloadEnv { target, handler } => {
             super::write::reload_env(&target, handler.as_deref(), sink).await

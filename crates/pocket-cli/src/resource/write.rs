@@ -15,6 +15,7 @@ use super::container::{fresh_secrets, lambda_env, target_handlers};
 use super::{resolve_container, ContainerTarget, EdgeTarget, VpcTarget};
 use crate::aws_util::{regional_config, sdk_error};
 use crate::context::load_context;
+use crate::deploy::backup::{AwsBackup, BackupDeploy};
 use crate::deploy::dsql::AwsDsql;
 use crate::deploy::edge::{EdgeDeploy, EdgeWaits};
 use crate::deploy::inbound::AwsInbound;
@@ -392,11 +393,23 @@ pub async fn rds_destroy(stage: &str, sink: &mut dyn Sink) -> Result<()> {
     }
     confirm(
         &format!(
-            "RDS Aurora クラスター '{}' を削除しますか？",
+            "RDS Aurora クラスター '{}' を削除しますか？ \
+             (RDS 用の backup plan / selection も削除します)",
             rds.cluster_identifier
         ),
         false,
     )?;
+    // plan / selection は cluster より先に消す (`pocket destroy` と同じ順)。recovery point と
+    // vault、DSQL の plan と共有するサービスロールは残す
+    if let Some(backup) = context.backup.as_ref() {
+        let api = AwsBackup {
+            sdk: &sdk,
+            region: &backup.region,
+        };
+        BackupDeploy { api: &api }
+            .delete_rds_plans(backup, sink)
+            .await?;
+    }
     let (aws, stacks, values) = rds_env(&sdk, &rds.region);
     rds_deploy(&aws, &stacks, &values).delete(rds, sink).await?;
     sink.success("RDS Aurora cluster was destroyed. Final snapshot was created.");

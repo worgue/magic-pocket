@@ -231,23 +231,54 @@ pocket destroy --stage=dev
 `pocket.toml` の宣言を消しても、既存リソースは削除されません。deploy / destroy は
 現在の宣言を対象にするため、宣言を先に消すと削除対象にも載らなくなり、課金が続きます。
 リソースを撤去するときは **宣言を残して削除を完了し、その後で宣言を外します**。
-現状、未宣言リソースの自動検知・自動削除は行いません。
+現状、未宣言リソースの自動検知・自動削除は行いません（宣言を先に外してしまったときは、
+宣言を戻してから削除します）。
 
-RDS と VPC を使わなくなる場合（`live` は任意のステージ名の例）:
+container を 1 つだけ外す場合（`main` は外す container 名、`live` は任意のステージ名の例）:
+
+1. CloudFront の route がその container の API を参照しているときは、先に route を外して
+   deploy します（参照が残っていると stack を削除できません）。
+2. `[container.main]` を残したまま、`pocket resource container destroy --stage=live --container=main`
+   を実行します。`--container` を付けると、その container の stack（Lambda / API Gateway / SQS /
+   scheduler）・ECR repository・log group だけを消します。CodeBuild・project 共有の secret・
+   他の container は残ります。その container だけの managed secret も消すときは
+   `--with-secrets` を付けます。
+3. AWS 上で削除を確認した後に、`[container.main]` の宣言を外して deploy します。
+
+消した container が VPC 内の最後の container で、RDS と VPC も使わなくなるときは、続けて
+下の手順 2 以降を実行します。VPC 内の container が 1 つも無くなっても、`[rds]` / `[vpc]` は
+宣言に残せます（読み込みのたびに警告が出ます。この状態の deploy は、在る RDS には触らず、
+RDS を新しく作ることもしません）。
+
+RDS と VPC を使わなくなる場合:
 
 1. `[live.rds]` / `[live.vpc]` を残し、対象 container を `use_vpc = false` にして
-   deploy します。アプリの DB 接続先の移行も先に済ませてください。
-2. AWS Backup を利用していた場合は、対象 RDS の selection と不要になった plan を
-   AWS Backup で削除します。`pocket resource rds destroy` は plan を削除しません。
-   `pocket destroy` は plan / selection も削除しますが、その stage の他リソースも対象です。
+   deploy します（container ごと外すときは上の手順）。アプリの DB 接続先の移行も先に
+   済ませてください。
+2. `[backup.rds]` を宣言しているときは、RDS を消すまで宣言に残します。
    recovery point を消す必要がある場合は DB 削除前に `pocket backup cleanup --stage=live`
    を使います（`[backup] deletable = true` が必要）。保存する場合は残存課金を確認します。
-3. `pocket resource rds destroy --stage=live` で RDS を削除します。
+3. `pocket resource rds destroy --stage=live` で RDS を削除します。RDS 用の backup plan /
+   selection も一緒に削除します（recovery point・vault・サービスロールは残ります）。
+   `[backup.rds]` を先に外していると backup の権限が無く、plan を消せなかった旨の警告が
+   出ます。そのときは警告に出た plan を AWS Backup で削除してください。
    最終スナップショットは残るため、その保持・削除は別途管理してください。
 4. `pocket resource vpc destroy --stage=live` で VPC を削除します。
    他の consumer がある共有 VPC は削除できません。Lambda / RDS の ENI 解放には
    時間がかかり、ENI や SG が残る場合は所有元・依存関係を確認してから再実行します。
 5. AWS 上で削除を確認した後に、不要な RDS / VPC / backup の宣言を外します。
+
+撤去の後に残りうるもの（不要なら手で削除します）:
+
+| 残るもの | 残る理由 |
+|---|---|
+| `ecr_name` を明示した ECR repository | 他のステージと共有している可能性があるため、削除しません |
+| container の managed secret | `--with-secrets` を付けたときだけ削除します。保存先（`pocket_key_format`）が project 共有や他の container と同じときは、付けても削除しません |
+| user secret（`[secrets.user]` で参照する値） | 利用者が作ったものなので削除しません |
+| RDS の最終スナップショット（`<cluster>-final-<時刻>`） | 削除のたびに作成します |
+| バックアップデータ（recovery point）と vault | [`[backup]`](configuration.md#backup) の説明のとおり、既定では削除しません |
+| backup のサービスロール | DSQL の plan と共有するため、`pocket destroy`（ステージ全体）だけが削除します |
+| CodeBuild の project と role | container が共有するため、`--container` 付きの削除では残します |
 
 宣言を既に外した場合は、元と同じ ref・namespace・region・識別子の宣言を復元して
 削除してください。VPC 名は ref と namespace から決まり、stage 名を含みません。
@@ -652,7 +683,7 @@ pocket django storage upload management --stage=dev
 | リソース | コマンド |
 |---|---|
 | `vpc` | `yaml` / `status` / `create` / `update` / `destroy`（`--stage` を省略すると共通の `[vpc]` を使う） |
-| `container` | `yaml` / `status` / `url`（`--openpath`）/ `create` / `update` / `destroy`（`--with-secrets` / `-y`）/ `reload-env` / `status-env`（`--handler`）/ `secrets list`（`--show-values`）・`create-pocket-managed`・`delete-pocket-managed`。`--container` は container が 1 つなら省略可 |
+| `container` | `yaml` / `status` / `url`（`--openpath`）/ `create` / `update` / `destroy`（`--container` / `--with-secrets` / `-y`）/ `reload-env` / `status-env`（`--handler`）/ `secrets list`（`--show-values`）・`create-pocket-managed`・`delete-pocket-managed`。`--container` は container が 1 つなら省略可（`destroy` は別で、省略すると全 container と共有リソースを消し、付けるとその 1 つだけを消す） |
 | `image` | `repo` / `uri` |
 | `s3` | `context` / `status` / `create` / `destroy` |
 | `rds` / `dsql` | `status` / `endpoint`（`--format text\|json`）/ `destroy` |
@@ -694,6 +725,9 @@ pocket resource container destroy --stage=dev
 
 # シークレットも含めて削除
 pocket resource container destroy --stage=dev --with-secrets
+
+# container を 1 つだけ削除（CodeBuild・project 共有の secret・他の container は残す）
+pocket resource container destroy --stage=dev --container=main
 ```
 
 #### secrets サブコマンド
@@ -860,7 +894,7 @@ pocket resource rds endpoint --stage=dev
 # 機械可読な JSON で stdout に出力（スクリプト / CI 向け。クラスター不在時は exit 1）
 pocket resource rds endpoint --stage=dev --format=json
 
-# クラスターの削除（確認プロンプト付き、Final Snapshot 作成）
+# クラスターの削除（確認プロンプト付き、Final Snapshot 作成。RDS 用の backup plan / selection も削除）
 pocket resource rds destroy --stage=dev
 ```
 
