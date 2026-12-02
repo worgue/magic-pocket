@@ -9,7 +9,8 @@
 //! - endpoint は `AWS_ENDPOINT_URL` (SDK の設定) か `https://ec2.<region>.amazonaws.com`
 //!   (FIPS・dualstack・`AWS_ENDPOINT_URL_EC2`・aws 以外の partition は見ない)
 //! - 再試行は初回を含めて 3 回まで。throttling と 5xx だけを再試行し、接続の失敗は再試行しない
-//!   (`SdkConfig` の retry / timeout の設定は読まない)
+//! - timeout は接続 10 秒・応答の待ち (受信が止まってから) 60 秒 (`SdkConfig` の retry / timeout の
+//!   設定は読まない)
 
 use std::time::{Duration, SystemTime};
 
@@ -47,13 +48,16 @@ const FORM_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'.')
     .remove(b'~');
 
-/// 再試行の待ち (`backoff` → その 2 倍)。テストは 0 にする
+/// 再試行の待ち (`backoff` → その 2 倍) と、応答の受信が止まってから諦めるまでの時間。
+/// テストは短くする
 struct Policy {
     backoff: Duration,
+    read_timeout: Duration,
 }
 
 const STANDARD: Policy = Policy {
     backoff: Duration::from_secs(1),
+    read_timeout: Duration::from_secs(60),
 };
 
 fn param(name: &str, value: &str) -> (String, String) {
@@ -120,7 +124,8 @@ pub async fn delete_security_group(config: &SdkConfig, group_id: &str) -> Result
     let operation = "ec2 delete_security_group";
     let params = vec![param("GroupId", group_id)];
     match call(config, operation, "DeleteSecurityGroup", &params, &STANDARD).await {
-        Ok(_) => Ok(()),
+        // 2xx でも、削除の応答でない本文 (proxy の HTML など) は成功にしない
+        Ok(body) => read_xml(operation, &body, "DeleteSecurityGroupResponse", |_| Ok(())),
         Err(error) if is_group_not_found(&error) => Ok(()),
         Err(error) => Err(error),
     }
@@ -248,6 +253,8 @@ async fn call(
     let body = form_body(action, params);
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
+        // 接続したまま応答が止まったときに、待ち続けない
+        .read_timeout(policy.read_timeout)
         .build()
         .map_err(|e| anyhow!("{operation}: HTTP client を作れません: {e}"))?;
     let mut attempt = 1;
@@ -549,6 +556,7 @@ mod tests {
     const REGION: &str = "ap-northeast-1";
     const NO_WAIT: Policy = Policy {
         backoff: Duration::ZERO,
+        read_timeout: Duration::from_secs(60),
     };
 
     fn config_with(url: &str, session_token: Option<&str>) -> SdkConfig {
@@ -1131,6 +1139,66 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn delete_security_group_fails_on_success_with_another_body() {
+        let server = replies(&[
+            (200, "<html>proxy</html>"),
+            (200, ""),
+            (200, fixture!("security-group-create")),
+        ]);
+        for _ in 0..3 {
+            let error = delete_security_group(&config(&server), "sg-1")
+                .await
+                .expect_err("error");
+            assert!(
+                error
+                    .to_string()
+                    .starts_with("ec2 delete_security_group: 応答の XML を読めません: "),
+                "{error}"
+            );
+        }
+    }
+
+    /// 接続を受けたまま応答を返さない相手には、待ち続けずにエラーにする (再試行しない)
+    #[tokio::test]
+    async fn stalled_response_times_out() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("addr"));
+        let (accepted, count) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // 接続を閉じずに持ち続ける
+            let mut held = Vec::new();
+            for stream in listener.incoming() {
+                held.push(stream);
+                if accepted.send(()).is_err() {
+                    break;
+                }
+            }
+        });
+        let policy = Policy {
+            backoff: Duration::ZERO,
+            read_timeout: Duration::from_millis(200),
+        };
+        let started = std::time::Instant::now();
+        let error = call(
+            &config_with(&url, None),
+            "ec2 delete_security_group",
+            "DeleteSecurityGroup",
+            &pairs(&[("GroupId", "sg-1")]),
+            &policy,
+        )
+        .await
+        .expect_err("error");
+        assert!(
+            error
+                .to_string()
+                .starts_with("ec2 delete_security_group: error sending request"),
+            "{error}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(count.try_iter().count(), 1, "再試行しない");
     }
 
     #[tokio::test]
