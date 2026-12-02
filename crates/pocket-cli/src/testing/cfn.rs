@@ -12,6 +12,7 @@ use aws_sdk_cloudformation::operation::delete_stack::DeleteStackOutput;
 use aws_sdk_cloudformation::operation::describe_stacks::{
     DescribeStacksError, DescribeStacksOutput,
 };
+use aws_sdk_cloudformation::operation::get_template::{GetTemplateError, GetTemplateOutput};
 use aws_sdk_cloudformation::operation::list_stacks::ListStacksOutput;
 use aws_sdk_cloudformation::operation::update_stack::UpdateStackOutput;
 use aws_sdk_cloudformation::primitives::DateTime;
@@ -28,6 +29,8 @@ struct StackState {
     tags: Vec<(String, String)>,
     outputs: Vec<(String, String)>,
     body: String,
+    /// 作成の時刻 (epoch 秒)
+    created: i64,
 }
 
 #[derive(Default)]
@@ -61,8 +64,24 @@ impl FakeCfn {
                 .map(|(key, value)| (key.to_string(), value.to_string()))
                 .collect(),
             body: String::new(),
+            created: 0,
         };
         self.lock().stacks.insert(name.to_string(), stack);
+    }
+
+    /// 置いた stack の template のテキストを決める (deploy 済みの template として読まれる)
+    pub fn set_body(&self, name: &str, body: &str) {
+        self.lock().stacks.get_mut(name).expect("stack").body = body.to_string();
+    }
+
+    /// 置いた stack の作成の時刻 (epoch 秒) を決める (既定は 0)
+    pub fn set_created(&self, name: &str, epoch_secs: i64) {
+        self.lock().stacks.get_mut(name).expect("stack").created = epoch_secs;
+    }
+
+    /// stack を API を通さずに消す
+    pub fn remove(&self, name: &str) {
+        self.lock().stacks.remove(name);
     }
 
     pub fn exists(&self, name: &str) -> bool {
@@ -105,6 +124,7 @@ impl FakeCfn {
         vec![
             self.describe_stacks(),
             self.list_stacks(),
+            self.get_template(),
             self.create_stack(),
             self.update_stack(),
             self.delete_stack(),
@@ -132,7 +152,7 @@ impl FakeCfn {
                     "arn:aws:cloudformation:region:123456789012:stack/{name}/id"
                 ))
                 .stack_status(StackStatus::from(stack.status.as_str()))
-                .creation_time(DateTime::from_secs(0));
+                .creation_time(DateTime::from_secs(stack.created));
             for (key, value) in &stack.tags {
                 built = built.tags(Tag::builder().key(key).value(value).build());
             }
@@ -174,6 +194,27 @@ impl FakeCfn {
         })
     }
 
+    fn get_template(&self) -> Rule {
+        let fake = self.clone();
+        mock!(Client::get_template).then_compute_response(move |input| {
+            let name = input.stack_name().expect("stack name");
+            let state = fake.lock();
+            let Some(stack) = state.stacks.get(name) else {
+                return MockResponse::Error(GetTemplateError::generic(
+                    ErrorMetadata::builder()
+                        .code("ValidationError")
+                        .message(format!("Stack with id {name} does not exist"))
+                        .build(),
+                ));
+            };
+            MockResponse::Output(
+                GetTemplateOutput::builder()
+                    .template_body(&stack.body)
+                    .build(),
+            )
+        })
+    }
+
     fn create_stack(&self) -> Rule {
         let fake = self.clone();
         mock!(Client::create_stack).then_compute_output(move |input| {
@@ -186,6 +227,7 @@ impl FakeCfn {
                 tags: request_tags(input.tags()),
                 outputs: Vec::new(),
                 body: input.template_body().unwrap_or_default().to_string(),
+                created: 0,
             };
             state.stacks.insert(name.to_string(), stack);
             CreateStackOutput::builder().build()

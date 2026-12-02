@@ -8,6 +8,7 @@ use crate::status::sink::Recorded;
 
 mod container;
 mod db;
+mod inbound;
 mod s3_cloudfront;
 
 #[derive(Parser)]
@@ -18,6 +19,7 @@ struct Args {
 }
 
 /// 1 回の実行の出力
+#[derive(Debug)]
 pub struct Out {
     pub stdout: String,
     pub stderr: String,
