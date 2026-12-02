@@ -3,6 +3,8 @@
 
 # テスト用ダミー値 (誤検知)
 e42056f7cdc6bb9dead149f5ad8d1562d174acb1:tests/test_spa_auth.py:generic-api-key:16
+# 生成した鍵が PEM の形であることを見る assertion (ヘッダの文字列だけで、鍵の実体は無い)
+dc9d0e7d767a492a906977fd9ad2bd019c3f5cb1:crates/pocket-cli/src/deploy/parts/tests/container.rs:private-key:180
 
 # 著者連絡先 (意図的な公開情報)
 615d05ae11a7fdc5e2499b59eb1ffb58c5cbdccd:pyproject.toml:org-vocab:7
