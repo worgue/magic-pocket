@@ -14,7 +14,7 @@ use magic_pocket_settings::context::{CloudFrontContext, Context, RouteContext};
 use super::container::{fresh_secrets, lambda_env, target_handlers};
 use super::{resolve_container, ContainerTarget, EdgeTarget, VpcTarget};
 use crate::aws_util::{regional_config, sdk_error};
-use crate::context::load_context;
+use crate::context::{load_context, load_context_read_only};
 use crate::deploy::backup::{AwsBackup, BackupDeploy};
 use crate::deploy::dsql::AwsDsql;
 use crate::deploy::edge::{EdgeDeploy, EdgeWaits, EDGE_REGION};
@@ -827,7 +827,9 @@ async fn waf_destroy_run<K: Stacks, S: SecretStore>(
 
 pub async fn waf_destroy(target: &EdgeTarget, yes: bool, sink: &mut dyn Sink) -> Result<()> {
     let stage = &target.stage.stage;
-    let (context, _) = load_context(stage)?;
+    // 確認の前に読むので、読み込みで AWS を書き換えない (削除予定の managed secret を
+    // 復元しない)。対象を決めるのに使うのは stage・project 名・cloudfront の宣言だけ
+    let (context, _) = load_context_read_only(stage)?;
     let targets = waf_destroy_targets(&context, target.name.as_deref())?;
     let sdk = crate::aws_util::load_sdk().await;
     let (stacks, store) = (AwsStacks { sdk: &sdk }, AwsSecretStore::new(sdk.clone()));
