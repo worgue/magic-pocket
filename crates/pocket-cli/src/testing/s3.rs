@@ -198,7 +198,7 @@ impl FakeS3 {
             .push((key.to_string(), version_id.to_string(), delete_marker));
     }
 
-    /// ListObjectsV2 の 1 回の応答の件数 (既定 1000)
+    /// ListObjectsV2 / ListObjectVersions の 1 回の応答の件数 (既定 1000)
     pub fn set_page_size(&self, page_size: usize) {
         self.lock().page_size = page_size;
     }
@@ -572,7 +572,9 @@ impl FakeS3 {
     }
 
     /// 今ある object を 1 件 1 version (`null`) として、[`FakeS3::add_version`] で置いた
-    /// version・delete marker と一緒に返す (1 回の応答に全部を入れる)
+    /// version・delete marker と一緒に返す。1 回の応答は version と delete marker を合わせて
+    /// page の件数まで (続きがあれば `IsTruncated`。続きの marker は返さない = 呼ぶ側は
+    /// 消してから先頭を取り直す)
     fn list_object_versions(&self) -> Rule {
         let fake = self.clone();
         mock!(Client::list_object_versions).then_compute_output(move |input| {
@@ -594,10 +596,13 @@ impl FakeS3 {
                     versions.push(version(key, id));
                 }
             }
+            let total = versions.len() + markers.len();
+            versions.truncate(state.page_size);
+            markers.truncate(state.page_size - versions.len());
             ListObjectVersionsOutput::builder()
                 .set_versions(Some(versions))
                 .set_delete_markers(Some(markers))
-                .is_truncated(false)
+                .is_truncated(total > state.page_size)
                 .build()
         })
     }

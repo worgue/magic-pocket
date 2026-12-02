@@ -304,6 +304,10 @@ async fn test_bucket_delete_removes_versions_across_pages() {
     for i in 0..1005 {
         s3.put(&bucket, &format!("bulk/{i:04}"), b"x");
     }
+    // versioning が有効な bucket で上書きした object の古い version (一覧の 1 ページを超える)
+    for i in 0..1005 {
+        s3.add_version(&bucket, &format!("old/{i:04}"), "v1", false);
+    }
     // doc.txt は 2 回上書きしてから消した状態 (今の object は無く、version と delete marker が残る)
     s3.add_version(&bucket, "doc.txt", "v1", false);
     s3.add_version(&bucket, "doc.txt", "v2", false);
@@ -318,12 +322,17 @@ async fn test_bucket_delete_removes_versions_across_pages() {
         [
             format!("DeleteObjects {bucket}/bulk/0000..bulk/0999 (1000 件)"),
             format!("DeleteObjects {bucket}/bulk/1000,bulk/1001,bulk/1002,bulk/1003,bulk/1004"),
-            format!("DeleteObjects {bucket}/doc.txt@v1,doc.txt@v2,doc.txt@m1"),
+            format!("DeleteObjects {bucket}/old/0000@v1..old/0999@v1 (1000 件)"),
+            format!(
+                "DeleteObjects {bucket}/old/1000@v1,old/1001@v1,old/1002@v1,old/1003@v1,\
+                 old/1004@v1,doc.txt@v1,doc.txt@v2,doc.txt@m1"
+            ),
             format!("DeleteBucket {bucket}"),
         ]
     );
-    // 一覧は、先頭の page を消しては取り直す (続きの token を使わない)
+    // 一覧は、先頭の page を消しては取り直す (続きの token を使わない)。version の一覧も同じ
     assert_eq!(s3.calls("ListObjectsV2"), vec![format!("{bucket}/"); 2]);
+    assert_eq!(s3.calls("ListObjectVersions"), vec![bucket.clone(); 2]);
 
     // 2 回目は何もしない
     s3.clear_calls();
