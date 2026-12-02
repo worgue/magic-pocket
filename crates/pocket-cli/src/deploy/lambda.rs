@@ -54,7 +54,12 @@ pub struct WaitUpdate {
 impl Default for WaitUpdate {
     fn default() -> Self {
         Self {
-            interval: Duration::from_secs(3),
+            // テストは待たない (入口から通すテストが、応答をすぐ完了にする)
+            interval: if cfg!(test) {
+                Duration::ZERO
+            } else {
+                Duration::from_secs(3)
+            },
             attempts: 20,
         }
     }

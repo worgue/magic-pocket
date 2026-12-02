@@ -14,7 +14,12 @@ use crate::cli_env::CliEnv;
 use crate::stack::roles::{stage_role_specs, trusts_service, RoleSpec};
 
 /// IAM role の伝播待ち (作成直後に使うと AssumeRole / PassRole が失敗する)
-const ROLE_PROPAGATION_WAIT: Duration = Duration::from_secs(10);
+/// (テストは待たない)
+const ROLE_PROPAGATION_WAIT: Duration = if cfg!(test) {
+    Duration::ZERO
+} else {
+    Duration::from_secs(10)
+};
 
 const NO_SUCH_ENTITY: &[&str] = &["NoSuchEntity"];
 

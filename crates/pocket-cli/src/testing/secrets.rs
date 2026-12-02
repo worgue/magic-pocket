@@ -21,6 +21,7 @@ use aws_sdk_secretsmanager::operation::put_secret_value::{
     PutSecretValueError, PutSecretValueOutput,
 };
 use aws_sdk_secretsmanager::operation::restore_secret::{RestoreSecretError, RestoreSecretOutput};
+use aws_sdk_ssm::operation::delete_parameter::{DeleteParameterError, DeleteParameterOutput};
 use aws_sdk_ssm::operation::delete_parameters::DeleteParametersOutput;
 use aws_sdk_ssm::operation::get_parameter::{GetParameterError, GetParameterOutput};
 use aws_sdk_ssm::operation::get_parameters_by_path::GetParametersByPathOutput;
@@ -99,6 +100,15 @@ impl FakeSecrets {
 
     // --- 準備 (API を通さずに状態を置く) ---
 
+    /// Secrets Manager に secret を置く
+    pub fn put_sm(&self, name: &str, string: &str) {
+        let secret = SmSecret {
+            string: string.to_string(),
+            deleted: false,
+        };
+        self.lock().sm.insert(name.to_string(), secret);
+    }
+
     /// SSM に SecureString の parameter を置く
     pub fn put_ssm(&self, name: &str, value: &str) {
         let parameter = SsmParameter {
@@ -110,12 +120,18 @@ impl FakeSecrets {
 
     // --- 観測 ---
 
+    /// Secrets Manager の全 secret (名前順。削除予約中のものを含む)
+    pub fn sm(&self) -> BTreeMap<String, SmSecret> {
+        self.lock().sm.clone()
+    }
+
     /// SSM の全 parameter (名前順)
     pub fn ssm(&self) -> BTreeMap<String, SsmParameter> {
         self.lock().ssm.clone()
     }
 
-    /// 書き込み (`PutParameter <name>` / `DeleteParameters <a>,<b>` / `CreateSecret <name>` /
+    /// 書き込み (`PutParameter <name>` / `DeleteParameter <name>` / `DeleteParameters <a>,<b>` /
+    /// `CreateSecret <name>` /
     /// `PutSecretValue <name>` / `DeleteSecret <name>` / `RestoreSecret <name>`) を、呼ばれた順に返す
     pub fn writes(&self) -> Vec<String> {
         self.lock().calls.clone()
@@ -138,6 +154,7 @@ impl FakeSecrets {
             self.get_parameters_by_path(),
             self.get_parameter(),
             self.put_parameter(),
+            self.delete_parameter(),
             self.delete_parameters(),
         ]
     }
@@ -147,15 +164,19 @@ impl FakeSecrets {
         mock!(Sm::get_secret_value).then_compute_response(move |input| {
             let state = fake.lock();
             let Some(name) = state.sm_name(input.secret_id().expect("secret id")) else {
-                return MockResponse::Error(GetSecretValueError::generic(sm_meta(
-                    "ResourceNotFoundException",
-                )));
+                return MockResponse::Error(GetSecretValueError::ResourceNotFoundException(
+                    aws_sdk_secretsmanager::types::error::ResourceNotFoundException::builder()
+                        .meta(sm_meta("ResourceNotFoundException"))
+                        .build(),
+                ));
             };
             let secret = &state.sm[&name];
             if secret.deleted {
-                return MockResponse::Error(GetSecretValueError::generic(sm_meta(
-                    "InvalidRequestException",
-                )));
+                return MockResponse::Error(GetSecretValueError::InvalidRequestException(
+                    aws_sdk_secretsmanager::types::error::InvalidRequestException::builder()
+                        .meta(sm_meta("InvalidRequestException"))
+                        .build(),
+                ));
             }
             MockResponse::Output(
                 GetSecretValueOutput::builder()
@@ -178,9 +199,11 @@ impl FakeSecrets {
                         .arn(sm_arn(&name))
                         .build(),
                 ),
-                None => MockResponse::Error(DescribeSecretError::generic(sm_meta(
-                    "ResourceNotFoundException",
-                ))),
+                None => MockResponse::Error(DescribeSecretError::ResourceNotFoundException(
+                    aws_sdk_secretsmanager::types::error::ResourceNotFoundException::builder()
+                        .meta(sm_meta("ResourceNotFoundException"))
+                        .build(),
+                )),
             }
         })
     }
@@ -192,9 +215,11 @@ impl FakeSecrets {
             let mut state = fake.lock();
             state.calls.push(format!("CreateSecret {name}"));
             if state.sm.contains_key(name) {
-                return MockResponse::Error(CreateSecretError::generic(sm_meta(
-                    "ResourceExistsException",
-                )));
+                return MockResponse::Error(CreateSecretError::ResourceExistsException(
+                    aws_sdk_secretsmanager::types::error::ResourceExistsException::builder()
+                        .meta(sm_meta("ResourceExistsException"))
+                        .build(),
+                ));
             }
             let secret = SmSecret {
                 string: input.secret_string().unwrap_or_default().to_string(),
@@ -215,16 +240,20 @@ impl FakeSecrets {
         mock!(Sm::put_secret_value).then_compute_response(move |input| {
             let mut state = fake.lock();
             let Some(name) = state.sm_name(input.secret_id().expect("secret id")) else {
-                return MockResponse::Error(PutSecretValueError::generic(sm_meta(
-                    "ResourceNotFoundException",
-                )));
+                return MockResponse::Error(PutSecretValueError::ResourceNotFoundException(
+                    aws_sdk_secretsmanager::types::error::ResourceNotFoundException::builder()
+                        .meta(sm_meta("ResourceNotFoundException"))
+                        .build(),
+                ));
             };
             state.calls.push(format!("PutSecretValue {name}"));
             let secret = state.sm.get_mut(&name).expect("secret");
             if secret.deleted {
-                return MockResponse::Error(PutSecretValueError::generic(sm_meta(
-                    "InvalidRequestException",
-                )));
+                return MockResponse::Error(PutSecretValueError::InvalidRequestException(
+                    aws_sdk_secretsmanager::types::error::InvalidRequestException::builder()
+                        .meta(sm_meta("InvalidRequestException"))
+                        .build(),
+                ));
             }
             secret.string = input.secret_string().unwrap_or_default().to_string();
             MockResponse::Output(PutSecretValueOutput::builder().name(&name).build())
@@ -236,9 +265,11 @@ impl FakeSecrets {
         mock!(Sm::delete_secret).then_compute_response(move |input| {
             let mut state = fake.lock();
             let Some(name) = state.sm_name(input.secret_id().expect("secret id")) else {
-                return MockResponse::Error(DeleteSecretError::generic(sm_meta(
-                    "ResourceNotFoundException",
-                )));
+                return MockResponse::Error(DeleteSecretError::ResourceNotFoundException(
+                    aws_sdk_secretsmanager::types::error::ResourceNotFoundException::builder()
+                        .meta(sm_meta("ResourceNotFoundException"))
+                        .build(),
+                ));
             };
             // 記録に、復旧までの日数か即時削除かを残す
             let how = match (
@@ -264,9 +295,11 @@ impl FakeSecrets {
         mock!(Sm::restore_secret).then_compute_response(move |input| {
             let mut state = fake.lock();
             let Some(name) = state.sm_name(input.secret_id().expect("secret id")) else {
-                return MockResponse::Error(RestoreSecretError::generic(sm_meta(
-                    "ResourceNotFoundException",
-                )));
+                return MockResponse::Error(RestoreSecretError::ResourceNotFoundException(
+                    aws_sdk_secretsmanager::types::error::ResourceNotFoundException::builder()
+                        .meta(sm_meta("ResourceNotFoundException"))
+                        .build(),
+                ));
             };
             state.calls.push(format!("RestoreSecret {name}"));
             state.sm.get_mut(&name).expect("secret").deleted = false;
@@ -319,9 +352,11 @@ impl FakeSecrets {
                         )
                         .build(),
                 ),
-                None => {
-                    MockResponse::Error(GetParameterError::generic(ssm_meta("ParameterNotFound")))
-                }
+                None => MockResponse::Error(GetParameterError::ParameterNotFound(
+                    aws_sdk_ssm::types::error::ParameterNotFound::builder()
+                        .meta(ssm_meta("ParameterNotFound"))
+                        .build(),
+                )),
             }
         })
     }
@@ -333,9 +368,11 @@ impl FakeSecrets {
             let mut state = fake.lock();
             state.calls.push(format!("PutParameter {name}"));
             if state.ssm.contains_key(name) && input.overwrite() != Some(true) {
-                return MockResponse::Error(PutParameterError::generic(ssm_meta(
-                    "ParameterAlreadyExists",
-                )));
+                return MockResponse::Error(PutParameterError::ParameterAlreadyExists(
+                    aws_sdk_ssm::types::error::ParameterAlreadyExists::builder()
+                        .meta(ssm_meta("ParameterAlreadyExists"))
+                        .build(),
+                ));
             }
             let parameter = SsmParameter {
                 value: input.value().expect("value").to_string(),
@@ -346,6 +383,23 @@ impl FakeSecrets {
             };
             state.ssm.insert(name.to_string(), parameter);
             MockResponse::Output(PutParameterOutput::builder().build())
+        })
+    }
+
+    fn delete_parameter(&self) -> Rule {
+        let fake = self.clone();
+        mock!(Ssm::delete_parameter).then_compute_response(move |input| {
+            let name = input.name().expect("name");
+            let mut state = fake.lock();
+            if state.ssm.remove(name).is_none() {
+                return MockResponse::Error(DeleteParameterError::ParameterNotFound(
+                    aws_sdk_ssm::types::error::ParameterNotFound::builder()
+                        .meta(ssm_meta("ParameterNotFound"))
+                        .build(),
+                ));
+            }
+            state.calls.push(format!("DeleteParameter {name}"));
+            MockResponse::Output(DeleteParameterOutput::builder().build())
         })
     }
 

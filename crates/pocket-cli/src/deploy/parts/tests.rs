@@ -6,6 +6,8 @@ use clap::Parser;
 use super::*;
 use crate::status::sink::Recorded;
 
+mod container;
+mod db;
 mod s3_cloudfront;
 
 #[derive(Parser)]
@@ -27,7 +29,8 @@ pub async fn run_part(cli: &CliEnv, args: &[&str]) -> Result<Out, String> {
     let argv = std::iter::once("deploy-parts").chain(args.iter().copied());
     let parsed = Args::try_parse_from(argv).map_err(|e| e.to_string())?;
     let mut sink = Recorded::default();
-    let result = run(cli, parsed.part, &mut sink).await;
+    // 入口の future は大きい (全部品の分岐を持つ)。テストの thread の stack (2MB) に載せず heap に置く
+    let result = Box::pin(run(cli, parsed.part, &mut sink)).await;
     let out = Out {
         stdout: sink.stdout(),
         stderr: sink.stderr(),
