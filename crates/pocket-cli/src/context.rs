@@ -15,11 +15,12 @@ use tokio::runtime::Handle;
 
 use crate::aws_util::Sdk;
 use crate::cli_env::CliEnv;
+use crate::status::sink::Sink;
 
-pub async fn print_context(cli: &CliEnv, stage: &str) -> Result<()> {
+pub async fn print_context(cli: &CliEnv, stage: &str, sink: &mut dyn Sink) -> Result<()> {
     let (context, _toml_dir) = load_context(cli, stage)?;
     let masked = mask_secret_values(&context.to_json());
-    println!("{}", pyjson::dumps_indent2(&masked));
+    sink.print(&pyjson::dumps_indent2(&masked));
     Ok(())
 }
 
@@ -55,7 +56,7 @@ pub fn load_context_read_only(cli: &CliEnv, stage: &str) -> Result<(Context, Pat
 
 fn load(cli: &CliEnv, stage: &str, restore_secrets: bool) -> Result<(Context, PathBuf)> {
     let toml_path = find_toml_path(cli)?;
-    let (settings, advisories) = Settings::load(&toml_path, stage)?;
+    let (settings, advisories) = Settings::load_in(&toml_path, stage, &cli.cwd)?;
     for advisory in advisories {
         eprintln!("{}", advisory.message);
     }
@@ -158,10 +159,18 @@ impl ExternalInputs for AwsExternal<'_> {
         }
     }
 
+    /// git は [`CliEnv`] の PATH から探し、[`CliEnv`] の環境変数で実行する (本番では、この
+    /// process の環境変数と同じ)
     fn git_short_hash(&self) -> Option<String> {
-        let out = Command::new("git")
+        let path = self.cli.var("PATH")?;
+        let git = std::env::split_paths(path)
+            .map(|dir| dir.join("git"))
+            .find(|candidate| candidate.is_file())?;
+        let out = Command::new(git)
             .args(["rev-parse", "--short", "HEAD"])
             .current_dir(&self.cli.cwd)
+            .env_clear()
+            .envs(self.cli.vars())
             .output()
             .ok()?;
         if !out.status.success() {
@@ -183,5 +192,79 @@ impl ExternalInputs for AwsExternal<'_> {
                 .map(|e| e.file_name().to_string_lossy().into_owned())
                 .collect(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! `pocket context` の stdout が、runtime (Python) の Context から作った vector
+    //! (`tests/data/context_vectors` の `masked_text`) と一致すること。
+    //!
+    //! Context の導出そのものは `magic-pocket-settings` のテストが同じ vector で見る。ここで
+    //! 足すのは、外部入力を AWS (Route53 / Secrets Manager)・git・ファイルから読む側
+
+    use std::path::Path;
+
+    use super::*;
+    use crate::stack::testing::{read_json, repo_root};
+    use crate::status::sink::Recorded;
+    use crate::testing::external::{external_rules, place_external};
+    use crate::testing::{cli_env, mock_sdk, Project};
+
+    fn vectors(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("vector の dir") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                vectors(&path, out);
+            } else if path.extension().is_some_and(|e| e == "json") {
+                out.push(path);
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_context_output_matches_vectors() {
+        let root = repo_root();
+        let mut paths = Vec::new();
+        vectors(&root.join("tests/data/context_vectors"), &mut paths);
+        paths.sort();
+        let mut checked = 0;
+        for path in paths {
+            let vector = read_json(&path);
+            // エラーになる入力の vector は magic-pocket-settings のテストが見る
+            let Some(expected) = vector["masked_text"].as_str() else {
+                continue;
+            };
+            let input = vector["input"].as_str().expect("input");
+            let toml = std::fs::read_to_string(root.join(input)).expect("toml");
+            let prj = Project::new(&toml);
+            let fallback = vector["context"]["project_name_fallback"]
+                .as_str()
+                .expect("name");
+            prj.write(
+                "pyproject.toml",
+                &format!("[project]\nname = \"{fallback}\"\n"),
+            );
+            let external = &vector["external"];
+            let bin = place_external(&prj, external);
+            let mut vars = vec![("PATH", bin.as_str())];
+            let env = vector["context"]["env"].as_object().expect("env");
+            for (name, value) in env {
+                vars.push((name.as_str(), value.as_str().expect("value")));
+            }
+            let rules = external_rules(external);
+            let sdk = mock_sdk(&rules.iter().collect::<Vec<_>>());
+            let cli = cli_env(&prj.root, &vars, sdk);
+            let stage = vector["stage"].as_str().expect("stage");
+
+            let mut sink = Recorded::default();
+            print_context(&cli, stage, &mut sink)
+                .await
+                .unwrap_or_else(|e| panic!("{}: {e:#}", path.display()));
+            assert_eq!(sink.stdout(), format!("{expected}\n"), "{}", path.display());
+            checked += 1;
+        }
+        // vector を読めていないまま通るのを防ぐ
+        assert!(checked >= 40, "{checked}");
     }
 }

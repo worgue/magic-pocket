@@ -1,7 +1,7 @@
 //! deploy の部品を 1 つずつ実行する非表示サブコマンド (`pocket deploy-parts`)。
 //!
-//! moto 相手の e2e の入口 (通しの deploy は moto で作れない stack で止まるため、部品ごとに
-//! 通す)。利用者向けのコマンドではない (順序の保証・確認・後始末をしない)。
+//! 部品ごとのテスト (`deploy::parts::tests`) が、この入口 (`run`) から部品を通す。
+//! 利用者向けのコマンドではない (順序の保証・確認・後始末をしない)。
 
 use anyhow::{Context as _, Result};
 use clap::Subcommand;

@@ -20,6 +20,7 @@ use crate::aws_util::Sdk;
 use crate::cli_env::CliEnv;
 
 pub mod cfn;
+pub mod external;
 pub mod http;
 pub mod s3;
 pub mod secrets;

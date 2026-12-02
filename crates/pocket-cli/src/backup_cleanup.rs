@@ -523,7 +523,7 @@ pub async fn run_cleanup_deprecated(
     yes: bool,
     sink: &mut dyn Sink,
 ) -> Result<()> {
-    let (settings, advisories) = Settings::load(&find_toml_path(cli)?, stage)?;
+    let (settings, advisories) = Settings::load_in(&find_toml_path(cli)?, stage, &cli.cwd)?;
     for advisory in advisories {
         eprintln!("{}", advisory.message);
     }

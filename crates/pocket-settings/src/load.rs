@@ -30,16 +30,23 @@ pub struct Advisory {
 impl Settings {
     /// ファイルと環境 (cwd・環境変数) から読む。
     pub fn load(toml_path: &Path, stage: &str) -> Result<(Settings, Vec<Advisory>), SettingsError> {
+        Settings::load_in(toml_path, stage, &current_dir()?)
+    }
+
+    /// [`Settings::load`] と同じだが、cwd (project 名の既定を探す起点) を呼び出し側が渡す
+    pub fn load_in(
+        toml_path: &Path,
+        stage: &str,
+        cwd: &Path,
+    ) -> Result<(Settings, Vec<Advisory>), SettingsError> {
         let text = std::fs::read_to_string(toml_path).map_err(|e| {
             SettingsError::value(
                 Vec::new(),
                 format!("{} を読めません: {e}", toml_path.display()),
             )
         })?;
-        let cwd = std::env::current_dir()
-            .map_err(|e| SettingsError::value(Vec::new(), format!("cwd を取得できません: {e}")))?;
         let ctx = LoadContext {
-            project_name_fallback: project_name_fallback(&cwd),
+            project_name_fallback: project_name_fallback(cwd),
         };
         Settings::from_parts(&text, stage, &ctx)
     }
@@ -50,16 +57,23 @@ impl Settings {
     /// `[general]` と top-level の `[vpc]` だけを読み、stage の上書きは見ない。
     /// `[vpc]` が無ければ `None`
     pub fn load_common_vpc(toml_path: &Path) -> Result<Option<VpcContext>, SettingsError> {
+        Settings::load_common_vpc_in(toml_path, &current_dir()?)
+    }
+
+    #[cfg(feature = "context")]
+    /// [`Settings::load_common_vpc`] と同じだが、cwd を呼び出し側が渡す
+    pub fn load_common_vpc_in(
+        toml_path: &Path,
+        cwd: &Path,
+    ) -> Result<Option<VpcContext>, SettingsError> {
         let text = std::fs::read_to_string(toml_path).map_err(|e| {
             SettingsError::value(
                 Vec::new(),
                 format!("{} を読めません: {e}", toml_path.display()),
             )
         })?;
-        let cwd = std::env::current_dir()
-            .map_err(|e| SettingsError::value(Vec::new(), format!("cwd を取得できません: {e}")))?;
         let ctx = LoadContext {
-            project_name_fallback: project_name_fallback(&cwd),
+            project_name_fallback: project_name_fallback(cwd),
         };
         Settings::common_vpc_from_parts(&text, &ctx)
     }
@@ -69,16 +83,23 @@ impl Settings {
     ///
     /// `[general]` だけを読み、stage の上書き (`[<stage>.general]`) は見ない
     pub fn load_general_context(toml_path: &Path) -> Result<GeneralContext, SettingsError> {
+        Settings::load_general_context_in(toml_path, &current_dir()?)
+    }
+
+    #[cfg(feature = "context")]
+    /// [`Settings::load_general_context`] と同じだが、cwd を呼び出し側が渡す
+    pub fn load_general_context_in(
+        toml_path: &Path,
+        cwd: &Path,
+    ) -> Result<GeneralContext, SettingsError> {
         let text = std::fs::read_to_string(toml_path).map_err(|e| {
             SettingsError::value(
                 Vec::new(),
                 format!("{} を読めません: {e}", toml_path.display()),
             )
         })?;
-        let cwd = std::env::current_dir()
-            .map_err(|e| SettingsError::value(Vec::new(), format!("cwd を取得できません: {e}")))?;
         let ctx = LoadContext {
-            project_name_fallback: project_name_fallback(&cwd),
+            project_name_fallback: project_name_fallback(cwd),
         };
         Settings::general_context_from_parts(&text, &ctx)
     }
@@ -170,6 +191,11 @@ impl Settings {
         let advisories = settings.advisories();
         Ok((settings, advisories))
     }
+}
+
+fn current_dir() -> Result<std::path::PathBuf, SettingsError> {
+    std::env::current_dir()
+        .map_err(|e| SettingsError::value(Vec::new(), format!("cwd を取得できません: {e}")))
 }
 
 /// pyproject.toml を cwd から上方向に探し、`project.name` を返す。

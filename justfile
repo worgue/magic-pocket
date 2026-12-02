@@ -27,12 +27,13 @@ cargo *args: _target-gc-guard
 install-tools:
     rustup component list --installed | grep -q '^rust-analyzer' || rustup component add rust-analyzer
 
-# 共有 test vector を作り直す。設定モデル (tests/data/settings_vectors 等) と permissions の
-# 表は runtime (Python) の実装から、CloudFormation template (tests/data/template_vectors) と
+# 共有 test vector を作り直す。設定モデル (tests/data/settings_vectors 等)・permissions の
+# 表・django の storage の解決は runtime (Python) の実装から、CloudFormation template (tests/data/template_vectors) と
 # permissions の roles は CLI (Rust) の描画から書く。出た差分を review してから commit する
 vectors: _target-gc-guard
     uv run python tests/vectors/generate_settings_vectors.py
     uv run python tests/vectors/generate_permissions_vectors.py
+    uv run python tests/vectors/generate_django_storages_vectors.py
     POCKET_UPDATE_VECTORS=1 {{cargo}} test -p magic-pocket-cli-rs vectors
 
 # Python の lint (ruff)。pre-commit と同じ検査で、Dependabot の auto-merge の関門が呼ぶ

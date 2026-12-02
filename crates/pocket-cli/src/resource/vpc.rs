@@ -45,12 +45,12 @@ pub async fn run(cli: &CliEnv, command: VpcCommand, sink: &mut dyn Sink) -> Resu
 pub(super) fn vpc_context(cli: &CliEnv, target: &VpcTarget) -> Result<VpcContext> {
     let toml_path = find_toml_path(cli)?;
     let Some(stage) = target.stage.as_deref() else {
-        return match Settings::load_common_vpc(&toml_path)? {
+        return match Settings::load_common_vpc_in(&toml_path, &cli.cwd)? {
             Some(vpc) => Ok(vpc),
             None => bail!("[vpc] が定義されていません"),
         };
     };
-    let (settings, advisories) = Settings::load(&toml_path, stage)?;
+    let (settings, advisories) = Settings::load_in(&toml_path, stage, &cli.cwd)?;
     for advisory in advisories {
         eprintln!("{}", advisory.message);
     }

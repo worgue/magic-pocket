@@ -10,6 +10,7 @@ pocket のバイナリは tests/conftest.py の fixture が cargo build する�
 from __future__ import annotations
 
 import subprocess
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
@@ -117,3 +118,12 @@ def test_error_exit_code_and_format(prj: Bin, tmp_path: Path):
     res = prj.run("static", "hash", "generate", "--stage", "nope")
     assert res.returncode == 1
     assert res.stderr.startswith("Error: "), res.stderr
+
+
+def test_version_matches_package(pocket_rs_bin):
+    """CLI の版は runtime package の版と揃える (リリースは同じ tag)"""
+    rs = subprocess.run(  # noqa: S603 shell=False + 制御された引数
+        [str(pocket_rs_bin), "version"], capture_output=True, text=True
+    )
+    assert rs.returncode == 0, rs.stderr
+    assert rs.stdout.strip() == version("magic-pocket")

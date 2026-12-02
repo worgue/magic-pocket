@@ -46,8 +46,8 @@ pub const REMOVED_SKIP_CHECK_EXISTING: &str = "--skip-check-existing は 0.6.0 �
 /// s3_fallback_bucket_name をここから取る (stage の上書きは見ない)
 fn general_context(cli: &CliEnv) -> Result<GeneralContext> {
     let toml = crate::context::find_toml_path(cli)?;
-    Ok(magic_pocket_settings::Settings::load_general_context(
-        &toml,
+    Ok(magic_pocket_settings::Settings::load_general_context_in(
+        &toml, &cli.cwd,
     )?)
 }
 
@@ -513,9 +513,9 @@ pub async fn storage_upload(
 }
 
 /// 非表示の `django storages`: Python の `get_storages(stage=…)` のうち BACKEND・bucket_name・
-/// location を JSON で出す (Python 版との照合テスト用)。`stage` が無ければ `get_storages()`
-/// (stage 無し = general の django_fallback)
-pub fn print_storages(cli: &CliEnv, stage: Option<&str>) -> Result<()> {
+/// location を JSON で出す (解決の結果を手で確かめる用。runtime との照合はテストが vector で行う)。
+/// `stage` が無ければ `get_storages()` (stage 無し = general の django_fallback)
+pub fn print_storages(cli: &CliEnv, stage: Option<&str>, sink: &mut dyn Sink) -> Result<()> {
     let env = env_container(cli);
     let general = general_context(cli)?;
     let context = match stage {
@@ -523,7 +523,7 @@ pub fn print_storages(cli: &CliEnv, stage: Option<&str>) -> Result<()> {
         None => None,
     };
     let value = storages_json(&general, context.as_ref(), env.as_deref())?;
-    println!("{}", magic_pocket_settings::pyjson::dumps_indent2(&value));
+    sink.print(&magic_pocket_settings::pyjson::dumps_indent2(&value));
     Ok(())
 }
 
@@ -542,8 +542,46 @@ fn storages_json(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stack::testing::vector_context;
-    use crate::testing::{cli_env, mock_sdk};
+    use crate::stack::testing::{read_json, repo_root, vector_context};
+    use crate::status::sink::Recorded;
+    use crate::testing::external::{hosted_zones_rule, place_external};
+    use crate::testing::secrets::FakeSecrets;
+    use crate::testing::{cli_env, mock_sdk, Project};
+
+    /// storage の解決 (BACKEND・bucket_name・location) が、runtime (Python) の
+    /// `get_storages(stage=…)` から作った vector (`tests/data/django_storages/vectors.json`)
+    /// と一致すること。managed secret は未作成 (Secrets Manager は「無い」を返す)
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_storages_match_vectors() {
+        let root = repo_root();
+        let vectors = read_json(&root.join("tests/data/django_storages/vectors.json"));
+        let vectors = vectors.as_array().expect("vectors");
+        assert_eq!(vectors.len(), 10);
+        for vector in vectors {
+            let input = vector["input"].as_str().expect("input");
+            let stage = vector["stage"].as_str();
+            let toml = std::fs::read_to_string(root.join(input)).expect("toml");
+            let prj = Project::new(&toml);
+            let fallback = vector["context"]["project_name_fallback"]
+                .as_str()
+                .expect("name");
+            prj.write(
+                "pyproject.toml",
+                &format!("[project]\nname = \"{fallback}\"\n"),
+            );
+            let bin = place_external(&prj, &vector["external"]);
+            let mut rules = FakeSecrets::new().rules();
+            rules.push(hosted_zones_rule(&vector["external"]));
+            let sdk = mock_sdk(&rules.iter().collect::<Vec<_>>());
+            let cli = cli_env(&prj.root, &[("PATH", bin.as_str())], sdk);
+
+            let mut sink = Recorded::default();
+            print_storages(&cli, stage, &mut sink)
+                .unwrap_or_else(|e| panic!("{input} {stage:?}: {e:#}"));
+            let value: serde_json::Value = serde_json::from_str(&sink.stdout()).expect("JSON");
+            assert_eq!(value, vector["storages"], "{input} {stage:?}");
+        }
+    }
 
     #[test]
     fn test_collectstatic_env_refuses_existing_override() {

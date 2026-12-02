@@ -180,7 +180,7 @@ enum Top {
         #[command(subcommand)]
         command: waf::WafCommand,
     },
-    /// deploy の部品を 1 つずつ実行する (e2e 用の非表示コマンド)
+    /// deploy の部品を 1 つずつ実行する (部品のテストと同じ入口。非表示)
     #[command(hide = true)]
     DeployParts {
         #[command(subcommand)]
@@ -191,7 +191,8 @@ enum Top {
 /// `pocket settings`: runtime の `pocket.settings` と同じ JSON (マスク済み、indent 2)
 fn print_settings(cli: &CliEnv, stage: &str) -> Result<()> {
     let toml_path = context::find_toml_path(cli)?;
-    let (settings, advisories) = magic_pocket_settings::Settings::load(&toml_path, stage)?;
+    let (settings, advisories) =
+        magic_pocket_settings::Settings::load_in(&toml_path, stage, &cli.cwd)?;
     for advisory in advisories {
         eprintln!("{}", advisory.message);
     }
@@ -205,7 +206,7 @@ async fn run(cli: &CliEnv, args: Cli) -> Result<()> {
     match args.command {
         Top::Static { command } => static_cli::run(cli, command, sink, &confirm).await,
         Top::Settings { stage } => print_settings(cli, &stage),
-        Top::Context { stage } => context::print_context(cli, &stage).await,
+        Top::Context { stage } => context::print_context(cli, &stage, sink).await,
         Top::Status { stage, show_info } => status::run(cli, &stage, show_info, sink).await,
         Top::Build { stage, allow_dirty } => image_build::run_build(cli, &stage, allow_dirty).await,
         Top::Deploy {

@@ -122,7 +122,7 @@ impl CliEnv {
         self.static_sdk(region).await.s3_client(region)
     }
 
-    /// moto 等のカスタム endpoint (`AWS_ENDPOINT_URL`) が指定されているか
+    /// カスタム endpoint (`AWS_ENDPOINT_URL`。S3 互換の storage 等) が指定されているか
     fn custom_s3_endpoint(&self) -> bool {
         ["AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL"]
             .iter()

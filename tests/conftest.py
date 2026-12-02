@@ -1,12 +1,9 @@
 import os
 import shutil
-import socket
 import subprocess
 from pathlib import Path
 
-import boto3
 import pytest
-from moto.server import ThreadedMotoServer
 
 from pocket import settings
 from pocket.runtime import get_context
@@ -80,14 +77,14 @@ def aws_test_env(monkeypatch):
     monkeypatch.setenv("AWS_SESSION_TOKEN", "testing")
 
 
-# --- pocket バイナリを moto server 相手に叩く e2e 用 (KN2215) ---
+# --- pocket のバイナリを実行するテスト用 ---
 #
-# Rust 版 CLI (`pocket`) をコマンドとして実行し、S3 等は moto server
-# (ThreadedMotoServer) で受ける。static の e2e (tests/test_static_e2e.py) のほか、
-# 設定モデル・読み取り系の移植でも同じ fixture を使う。
+# CLI の挙動のテストは Rust 側 (`crates/pocket-cli/src` の `#[cfg(test)]`) にあり、
+# AWS の応答はそこで差し替える。pytest からバイナリを実行するのは、プロセスの入口でしか
+# 確かめられないこと (tests/test_cli_bin.py) と、runtime と同じ入力を読んだ出力の照合
+# (settings / django init) だけで、どれも AWS を呼ばない。
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-MOTO_REGION = "ap-northeast-1"
 # cargo は justfile と同じ script 経由で呼ぶ (開発用 VM の中では 1 本ずつ、
 # メモリの上限と実行時間の上限つき)
 VM_CARGO = REPO_ROOT / "scripts" / "vm-cargo.sh"
@@ -98,12 +95,12 @@ def pocket_rs_bin() -> Path:
     """`cargo build` した pocket のパス。
 
     cargo が無い環境では skip するが、CI (`CI` 環境変数あり) では失敗にする
-    (e2e 未実行で緑にしない)。
+    (未実行で緑にしない)。
     """
     if shutil.which("cargo") is None:
         if os.environ.get("CI"):
-            pytest.fail("CI に cargo がありません (pocket の e2e を実行できません)")
-        pytest.skip("cargo が無いため pocket の e2e を skip します")
+            pytest.fail("CI に cargo がありません (pocket を build できません)")
+        pytest.skip("cargo が無いため pocket のバイナリのテストを skip します")
     subprocess.run(  # noqa: S603 shell=False + 制御された引数
         [str(VM_CARGO), "build", "-p", "magic-pocket-cli-rs"],
         cwd=REPO_ROOT,
@@ -116,42 +113,21 @@ def pocket_rs_bin() -> Path:
     return binary
 
 
-@pytest.fixture(scope="session")
-def moto_endpoint():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    server = ThreadedMotoServer(ip_address="127.0.0.1", port=port, verbose=False)
-    server.start()
-    try:
-        yield "http://127.0.0.1:%d" % port
-    finally:
-        server.stop()
-
-
-@pytest.fixture
-def moto_s3(moto_endpoint):
-    """moto server に繋いだ S3 client (テスト側の準備・観測用)。"""
-    return boto3.client(
-        "s3",
-        region_name=MOTO_REGION,
-        endpoint_url=moto_endpoint,
-        aws_access_key_id="testing",
-        aws_secret_access_key="testing",  # noqa: S106 moto 用のダミー
-    )
-
-
 class PocketRs:
-    """pocket を moto server 向けの環境変数で実行する。"""
+    """pocket を、AWS に届かない環境変数で実行する。
 
-    def __init__(self, binary: Path, endpoint: str):
+    AWS を呼ぶコマンドはここでは実行しない。誤って呼んでも実 AWS に届かないよう、
+    credential はダミーに、endpoint は誰も listen していない port にする。
+    """
+
+    def __init__(self, binary: Path):
         self.binary = binary
         self.env = {
             **os.environ,
-            "AWS_ENDPOINT_URL": endpoint,
+            "AWS_ENDPOINT_URL": "http://127.0.0.1:9",
             "AWS_ACCESS_KEY_ID": "testing",
             "AWS_SECRET_ACCESS_KEY": "testing",
-            "AWS_DEFAULT_REGION": MOTO_REGION,
+            "AWS_DEFAULT_REGION": "ap-northeast-1",
             "COLUMNS": "500",
         }
         self.env.pop("AWS_SESSION_TOKEN", None)
@@ -171,28 +147,5 @@ class PocketRs:
 
 
 @pytest.fixture
-def pocket_rs(pocket_rs_bin, moto_endpoint) -> PocketRs:
-    return PocketRs(pocket_rs_bin, moto_endpoint)
-
-
-@pytest.fixture
-def moto_versioning_root(monkeypatch):
-    """moto の GetBucketVersioning の応答を、実 AWS と同じ root 要素名にする。
-
-    moto 5.2.2 は root を `GetBucketVersioningResponse` で返す (実 AWS は
-    `VersioningConfiguration`)。boto3 は root の名前を見ないが、Rust の SDK は見る。
-    """
-    from moto.s3.responses import S3Response
-
-    def get_bucket_versioning(self):
-        status = self.backend.get_bucket_versioning(self.bucket_name)
-        inner = f"<Status>{status}</Status>" if status else ""
-        return (
-            200,
-            {},
-            '<?xml version="1.0" encoding="UTF-8"?>'
-            '<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
-            f"{inner}</VersioningConfiguration>",
-        )
-
-    monkeypatch.setattr(S3Response, "get_bucket_versioning", get_bucket_versioning)
+def pocket_rs(pocket_rs_bin) -> PocketRs:
+    return PocketRs(pocket_rs_bin)

@@ -100,7 +100,7 @@ pub async fn run(cli: &CliEnv, command: PermissionsCommand) -> Result<()> {
 
 fn load_settings(cli: &CliEnv, stage: &str) -> Result<Settings> {
     let toml_path = find_toml_path(cli)?;
-    let (settings, advisories) = Settings::load(&toml_path, stage)?;
+    let (settings, advisories) = Settings::load_in(&toml_path, stage, &cli.cwd)?;
     for advisory in advisories {
         eprintln!("{}", advisory.message);
     }

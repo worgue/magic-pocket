@@ -175,7 +175,7 @@ pub enum DjangoCommand {
         #[command(subcommand)]
         command: StorageCommand,
     },
-    /// (照合テスト用) storages の BACKEND・bucket_name・location を JSON で出す
+    /// storages の BACKEND・bucket_name・location を JSON で出す (解決の結果を確かめる用)
     #[command(hide = true)]
     Storages {
         /// stage 名 (省略すると stage 無し = general の django_fallback)
@@ -288,7 +288,7 @@ pub async fn run(cli: &CliEnv, command: DjangoCommand, sink: &mut dyn Sink) -> R
                     storage,
                 },
         } => deploy::storage_upload(cli, &stage, &storage, delete, dryrun, sink).await,
-        DjangoCommand::Storages { stage } => deploy::print_storages(cli, stage.as_deref()),
+        DjangoCommand::Storages { stage } => deploy::print_storages(cli, stage.as_deref(), sink),
         DjangoCommand::Resetdb { stage, yes } => {
             resetdb_confirm(&stage, &Interaction::new(cli, yes), sink)?;
             let (context, _) = load_context_read_only(cli, &stage)?;

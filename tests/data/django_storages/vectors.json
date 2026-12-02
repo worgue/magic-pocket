@@ -1,0 +1,415 @@
+[
+  {
+    "context": {
+      "env": {},
+      "project_name_fallback": "storages-prj"
+    },
+    "external": {
+      "dir_files": {},
+      "git_short_hash": "abc1234",
+      "hosted_zones": [
+        {
+          "Id": "/hostedzone/ZEXAMPLE",
+          "Name": "example.com."
+        },
+        {
+          "Id": "/hostedzone/ZSANDBOX",
+          "Name": "sandbox.magic-pocket.example.com."
+        },
+        {
+          "Id": "/hostedzone/ZPROJECT",
+          "Name": "project.com."
+        }
+      ],
+      "secret_arns": {}
+    },
+    "input": "tests/data/toml_vectors/context_full.toml",
+    "stage": "dev",
+    "storages": {
+      "default": {
+        "BACKEND": "pocket.django.storages.CloudFrontS3Boto3Storage",
+        "OPTIONS": {
+          "bucket_name": "dev-ctx-pocket",
+          "location": "media"
+        }
+      },
+      "staticfiles": {
+        "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"
+      }
+    }
+  },
+  {
+    "context": {
+      "env": {},
+      "project_name_fallback": "storages-prj"
+    },
+    "external": {
+      "dir_files": {},
+      "git_short_hash": "abc1234",
+      "hosted_zones": [
+        {
+          "Id": "/hostedzone/ZEXAMPLE",
+          "Name": "example.com."
+        },
+        {
+          "Id": "/hostedzone/ZSANDBOX",
+          "Name": "sandbox.magic-pocket.example.com."
+        },
+        {
+          "Id": "/hostedzone/ZPROJECT",
+          "Name": "project.com."
+        }
+      ],
+      "secret_arns": {}
+    },
+    "input": "tests/data/toml_vectors/context_full.toml",
+    "stage": "live",
+    "storages": {
+      "default": {
+        "BACKEND": "pocket.django.storages.CloudFrontS3Boto3Storage",
+        "OPTIONS": {
+          "bucket_name": "live-ctx-pocket",
+          "location": "media"
+        }
+      },
+      "staticfiles": {
+        "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"
+      }
+    }
+  },
+  {
+    "context": {
+      "env": {},
+      "project_name_fallback": "storages-prj"
+    },
+    "external": {
+      "dir_files": {},
+      "git_short_hash": "abc1234",
+      "hosted_zones": [
+        {
+          "Id": "/hostedzone/ZEXAMPLE",
+          "Name": "example.com."
+        },
+        {
+          "Id": "/hostedzone/ZSANDBOX",
+          "Name": "sandbox.magic-pocket.example.com."
+        },
+        {
+          "Id": "/hostedzone/ZPROJECT",
+          "Name": "project.com."
+        }
+      ],
+      "secret_arns": {}
+    },
+    "input": "tests/data/toml/django_deploy_hash.toml",
+    "stage": "dev",
+    "storages": {
+      "default": {
+        "BACKEND": "django.core.files.storage.FileSystemStorage"
+      },
+      "staticfiles": {
+        "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"
+      }
+    }
+  },
+  {
+    "context": {
+      "env": {},
+      "project_name_fallback": "storages-prj"
+    },
+    "external": {
+      "dir_files": {},
+      "git_short_hash": "abc1234",
+      "hosted_zones": [
+        {
+          "Id": "/hostedzone/ZEXAMPLE",
+          "Name": "example.com."
+        },
+        {
+          "Id": "/hostedzone/ZSANDBOX",
+          "Name": "sandbox.magic-pocket.example.com."
+        },
+        {
+          "Id": "/hostedzone/ZPROJECT",
+          "Name": "project.com."
+        }
+      ],
+      "secret_arns": {}
+    },
+    "input": "tests/data/toml/cloudfront_object_hash.toml",
+    "stage": "dev",
+    "storages": {
+      "default": {
+        "BACKEND": "django.core.files.storage.FileSystemStorage"
+      },
+      "staticfiles": {
+        "BACKEND": "pocket.django.storages.ObjectHashStaticStorage"
+      }
+    }
+  },
+  {
+    "context": {
+      "env": {},
+      "project_name_fallback": "storages-prj"
+    },
+    "external": {
+      "dir_files": {},
+      "git_short_hash": "abc1234",
+      "hosted_zones": [
+        {
+          "Id": "/hostedzone/ZEXAMPLE",
+          "Name": "example.com."
+        },
+        {
+          "Id": "/hostedzone/ZSANDBOX",
+          "Name": "sandbox.magic-pocket.example.com."
+        },
+        {
+          "Id": "/hostedzone/ZPROJECT",
+          "Name": "project.com."
+        }
+      ],
+      "secret_arns": {}
+    },
+    "input": "tests/data/toml/staticfiles_link.toml",
+    "stage": "dev",
+    "storages": {
+      "default": {
+        "BACKEND": "storages.backends.s3boto3.S3Boto3Storage",
+        "OPTIONS": {
+          "bucket_name": "dev-testprj-pocket",
+          "location": "media"
+        }
+      },
+      "staticfiles": {
+        "BACKEND": "storages.backends.s3boto3.S3StaticStorage",
+        "OPTIONS": {
+          "bucket_name": "dev-testprj-pocket",
+          "location": "static"
+        }
+      }
+    }
+  },
+  {
+    "context": {
+      "env": {},
+      "project_name_fallback": "storages-prj"
+    },
+    "external": {
+      "dir_files": {},
+      "git_short_hash": "abc1234",
+      "hosted_zones": [
+        {
+          "Id": "/hostedzone/ZEXAMPLE",
+          "Name": "example.com."
+        },
+        {
+          "Id": "/hostedzone/ZSANDBOX",
+          "Name": "sandbox.magic-pocket.example.com."
+        },
+        {
+          "Id": "/hostedzone/ZPROJECT",
+          "Name": "project.com."
+        }
+      ],
+      "secret_arns": {}
+    },
+    "input": "tests/data/toml/staticfiles_publish_command.toml",
+    "stage": "dev",
+    "storages": {
+      "default": {
+        "BACKEND": "storages.backends.s3boto3.S3Boto3Storage",
+        "OPTIONS": {
+          "bucket_name": "dev-testprj-pocket",
+          "location": "media"
+        }
+      },
+      "staticfiles": {
+        "BACKEND": "storages.backends.s3boto3.S3ManifestStaticStorage",
+        "OPTIONS": {
+          "bucket_name": "dev-testprj-pocket",
+          "location": "static"
+        }
+      }
+    }
+  },
+  {
+    "context": {
+      "env": {},
+      "project_name_fallback": "storages-prj"
+    },
+    "external": {
+      "dir_files": {},
+      "git_short_hash": "abc1234",
+      "hosted_zones": [
+        {
+          "Id": "/hostedzone/ZEXAMPLE",
+          "Name": "example.com."
+        },
+        {
+          "Id": "/hostedzone/ZSANDBOX",
+          "Name": "sandbox.magic-pocket.example.com."
+        },
+        {
+          "Id": "/hostedzone/ZPROJECT",
+          "Name": "project.com."
+        }
+      ],
+      "secret_arns": {}
+    },
+    "input": "tests/data/toml/staticfiles_publish_command.toml",
+    "stage": null,
+    "storages": {
+      "default": {
+        "BACKEND": "django.core.files.storage.FileSystemStorage"
+      },
+      "staticfiles": {
+        "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"
+      }
+    }
+  },
+  {
+    "context": {
+      "env": {},
+      "project_name_fallback": "storages-prj"
+    },
+    "external": {
+      "dir_files": {},
+      "git_short_hash": "abc1234",
+      "hosted_zones": [
+        {
+          "Id": "/hostedzone/ZEXAMPLE",
+          "Name": "example.com."
+        },
+        {
+          "Id": "/hostedzone/ZSANDBOX",
+          "Name": "sandbox.magic-pocket.example.com."
+        },
+        {
+          "Id": "/hostedzone/ZPROJECT",
+          "Name": "project.com."
+        }
+      ],
+      "secret_arns": {}
+    },
+    "input": "tests/data/django_storages/options.toml",
+    "stage": "dev",
+    "storages": {
+      "default": {
+        "BACKEND": "storages.backends.s3boto3.S3Boto3Storage",
+        "OPTIONS": {
+          "bucket_name": "dev-storages-prj-pocket",
+          "location": "override"
+        }
+      },
+      "management": {
+        "BACKEND": "storages.backends.s3boto3.S3Boto3Storage",
+        "OPTIONS": {
+          "bucket_name": "dev-storages-prj-pocket",
+          "location": "management"
+        }
+      },
+      "staticfiles": {
+        "BACKEND": "storages.backends.s3boto3.S3StaticStorage",
+        "OPTIONS": {
+          "bucket_name": "dev-storages-prj-pocket",
+          "location": "static"
+        }
+      },
+      "uploads": {
+        "BACKEND": "django.core.files.storage.FileSystemStorage",
+        "OPTIONS": {
+          "location": "from-options"
+        }
+      }
+    }
+  },
+  {
+    "context": {
+      "env": {},
+      "project_name_fallback": "storages-prj"
+    },
+    "external": {
+      "dir_files": {},
+      "git_short_hash": "abc1234",
+      "hosted_zones": [
+        {
+          "Id": "/hostedzone/ZEXAMPLE",
+          "Name": "example.com."
+        },
+        {
+          "Id": "/hostedzone/ZSANDBOX",
+          "Name": "sandbox.magic-pocket.example.com."
+        },
+        {
+          "Id": "/hostedzone/ZPROJECT",
+          "Name": "project.com."
+        }
+      ],
+      "secret_arns": {}
+    },
+    "input": "tests/data/django_storages/options.toml",
+    "stage": null,
+    "storages": {
+      "default": {
+        "BACKEND": "django.core.files.storage.FileSystemStorage",
+        "OPTIONS": {
+          "location": "data/media"
+        }
+      },
+      "management": {
+        "BACKEND": "storages.backends.s3boto3.S3Boto3Storage",
+        "OPTIONS": {
+          "bucket_name": "fallback-bucket",
+          "location": "management"
+        }
+      },
+      "staticfiles": {
+        "BACKEND": "django.contrib.staticfiles.storage.ManifestStaticFilesStorage"
+      }
+    }
+  },
+  {
+    "context": {
+      "env": {},
+      "project_name_fallback": "storages-prj"
+    },
+    "external": {
+      "dir_files": {},
+      "git_short_hash": "abc1234",
+      "hosted_zones": [
+        {
+          "Id": "/hostedzone/ZEXAMPLE",
+          "Name": "example.com."
+        },
+        {
+          "Id": "/hostedzone/ZSANDBOX",
+          "Name": "sandbox.magic-pocket.example.com."
+        },
+        {
+          "Id": "/hostedzone/ZPROJECT",
+          "Name": "project.com."
+        }
+      ],
+      "secret_arns": {}
+    },
+    "input": "tests/data/django_storages/distribution.toml",
+    "stage": "dev",
+    "storages": {
+      "default": {
+        "BACKEND": "pocket.django.storages.CloudFrontS3Boto3Storage",
+        "OPTIONS": {
+          "bucket_name": "dev-storages-cf-pocket",
+          "location": "root"
+        }
+      },
+      "staticfiles": {
+        "BACKEND": "pocket.django.storages.CloudFrontS3ManifestStaticStorage",
+        "OPTIONS": {
+          "bucket_name": "dev-storages-cf-pocket",
+          "location": "assets/static"
+        }
+      }
+    }
+  }
+]
