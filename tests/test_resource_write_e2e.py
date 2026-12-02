@@ -305,6 +305,11 @@ def test_reload_env_overlays_fresh_secrets(tmp_path, pocket_rs, moto_endpoint):
 
 
 # ---- 確認を断ると何もしない ----
+#
+# cloudfront-waf destroy は、対象の stack が在ることを確かめた後で質問する
+# (stack が無ければ質問せずに already deleted で終わる) ので、ここには入れない。
+# 断る経路は Rust のテスト (resource/write.rs の
+# test_waf_destroy_aborts_when_declined) が見ている。
 
 
 @pytest.mark.parametrize(
@@ -318,10 +323,6 @@ def test_reload_env_overlays_fresh_secrets(tmp_path, pocket_rs, moto_endpoint):
             ("cloudfront-keys", "destroy"),
             "stage 'prod' の CloudFront signing key リソースを削除しますか？"
             "(署名済み URL が無効になります)",
-        ),
-        (
-            ("cloudfront-waf", "destroy"),
-            "stage 'prod' の WAF WebACL を削除しますか？(IP 制限が解除されます)",
         ),
     ],
 )
