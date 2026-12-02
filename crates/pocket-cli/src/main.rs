@@ -201,16 +201,12 @@ fn print_settings(cli: &CliEnv, stage: &str) -> Result<()> {
 }
 
 async fn run(cli: &CliEnv, args: Cli) -> Result<()> {
+    let sink: &mut dyn status::sink::Sink = &mut status::sink::Terminal::new();
     match args.command {
-        Top::Static { command } => {
-            let mut sink = status::sink::Terminal::new();
-            static_cli::run(cli, command, &mut sink, &confirm).await
-        }
+        Top::Static { command } => static_cli::run(cli, command, sink, &confirm).await,
         Top::Settings { stage } => print_settings(cli, &stage),
         Top::Context { stage } => context::print_context(cli, &stage).await,
-        Top::Status { stage, show_info } => {
-            status::run(cli, &stage, show_info, &mut status::sink::Terminal::new()).await
-        }
+        Top::Status { stage, show_info } => status::run(cli, &stage, show_info, sink).await,
         Top::Build { stage, allow_dirty } => image_build::run_build(cli, &stage, allow_dirty).await,
         Top::Deploy {
             stage,
@@ -227,6 +223,7 @@ async fn run(cli: &CliEnv, args: Cli) -> Result<()> {
                     skip_frontend,
                     yes,
                 },
+                sink,
             )
             .await
         }
@@ -246,6 +243,7 @@ async fn run(cli: &CliEnv, args: Cli) -> Result<()> {
                     skip_frontend,
                     yes,
                 },
+                sink,
             )
             .await
         }
@@ -263,39 +261,32 @@ async fn run(cli: &CliEnv, args: Cli) -> Result<()> {
                     with_state_bucket,
                     yes,
                 },
+                sink,
             )
             .await
         }
-        Top::Resource { command } => resource::run(cli, command).await,
+        Top::Resource { command } => resource::run(cli, command, sink).await,
         Top::Waf { command } => waf::run(cli, command).await,
         Top::Permissions { command } => permissions::run(cli, command).await,
-        Top::Django { command } => {
-            django::run(cli, command, &mut status::sink::Terminal::new()).await
-        }
-        Top::Backup { command } => {
-            let mut sink = status::sink::Terminal::new();
-            backup_cleanup::run_backup(cli, command, &mut sink).await
-        }
+        Top::Django { command } => django::run(cli, command, sink).await,
+        Top::Backup { command } => backup_cleanup::run_backup(cli, command, sink).await,
         Top::CleanupDeprecated {
             stage,
             delete_recovery_points,
             dry_run,
             yes,
         } => {
-            let mut sink = status::sink::Terminal::new();
             backup_cleanup::run_cleanup_deprecated(
                 cli,
                 &stage,
                 delete_recovery_points,
                 dry_run,
                 yes,
-                &mut sink,
+                sink,
             )
             .await
         }
-        Top::DeployParts { part } => {
-            deploy::parts::run(cli, part, &mut status::sink::Terminal::new()).await
-        }
+        Top::DeployParts { part } => deploy::parts::run(cli, part, sink).await,
         Top::Version => {
             println!("{}", env!("CARGO_PKG_VERSION"));
             Ok(())

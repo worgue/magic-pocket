@@ -22,6 +22,7 @@ use crate::cli_env::CliEnv;
 pub mod cfn;
 pub mod http;
 pub mod s3;
+pub mod secrets;
 
 /// テストの AWS の region (rule が region を見ないテストの既定)
 pub const REGION: &str = "ap-northeast-1";

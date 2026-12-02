@@ -179,7 +179,7 @@ pub async fn run_backup(cli: &CliEnv, command: BackupCommand, sink: &mut dyn Sin
     let api = AwsStagePoints {
         client: sdk.client::<aws_sdk_backup::Client>(&backup.region),
     };
-    let prompt = Interaction { assume_yes: yes };
+    let prompt = Interaction::new(cli, yes);
     cleanup(&api, &targets, &backup.vault_name, &prompt, sink).await
 }
 
@@ -539,7 +539,7 @@ pub async fn run_cleanup_deprecated(
         vault_attempts: 12,
         vault_interval: Duration::from_secs(10),
     };
-    let prompt = Interaction { assume_yes: yes };
+    let prompt = Interaction::new(cli, yes);
     cleanup_deprecated(&api, &region, &options, &prompt, sink).await
 }
 

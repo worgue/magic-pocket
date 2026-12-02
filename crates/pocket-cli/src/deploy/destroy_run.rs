@@ -33,7 +33,7 @@ use crate::stack::vpc as vpc_stack;
 use crate::status::aws::AwsEvaluator;
 use crate::status::report::Evaluator as _;
 use crate::status::resource::Resource;
-use crate::status::sink::{Sink, Terminal};
+use crate::status::sink::Sink;
 
 pub struct DestroyArgs {
     pub stage: String,
@@ -42,13 +42,11 @@ pub struct DestroyArgs {
     pub yes: bool,
 }
 
-pub async fn run(cli: &CliEnv, args: DestroyArgs) -> Result<()> {
+pub async fn run(cli: &CliEnv, args: DestroyArgs, sink: &mut dyn Sink) -> Result<()> {
     let sdk = cli.sdk().await.clone();
     crate::image_build::check_aws_credentials(&sdk).await?;
     let (ctx, _) = load_context(cli, &args.stage)?;
-    let prompt = Interaction {
-        assume_yes: args.yes,
-    };
+    let prompt = Interaction::new(cli, args.yes);
     let options = DestroyOptions {
         with_secrets: !args.without_secrets,
         with_state_bucket: args.with_state_bucket,
@@ -56,18 +54,9 @@ pub async fn run(cli: &CliEnv, args: DestroyArgs) -> Result<()> {
     let mut ops = AwsDestroy {
         sdk,
         ctx,
-        prompt: Interaction {
-            assume_yes: args.yes,
-        },
+        prompt: Interaction::new(cli, args.yes),
     };
-    destroy::run(
-        &mut ops,
-        &args.stage,
-        options,
-        &prompt,
-        &mut Terminal::new(),
-    )
-    .await
+    destroy::run(&mut ops, &args.stage, options, &prompt, sink).await
 }
 
 /// container 関連のリソースだけを消す (Python 版 `pocket resource container destroy`)。
@@ -93,7 +82,7 @@ pub async fn destroy_containers(
     let mut ops = AwsDestroy {
         sdk,
         ctx,
-        prompt: Interaction { assume_yes: yes },
+        prompt: Interaction::new(cli, yes),
     };
     if let Some(name) = container {
         return ops
@@ -130,10 +119,10 @@ pub async fn destroy_containers(
     Ok(())
 }
 
-struct AwsDestroy {
+struct AwsDestroy<'e> {
     sdk: Sdk,
     ctx: Context,
-    prompt: Interaction,
+    prompt: Interaction<'e>,
 }
 
 /// stage が使う VPC (container 名の順、最後に `[rds]` の VPC。名前の重複を除く)。
@@ -187,7 +176,7 @@ fn consumers(description: Option<&StackDescription>) -> Vec<String> {
         .collect()
 }
 
-impl AwsDestroy {
+impl AwsDestroy<'_> {
     fn codebuild_names(&self) -> Result<Names> {
         let prefix = migrations::resource_prefix(&self.ctx)?;
         Ok(Names::new(
@@ -568,7 +557,7 @@ impl RecoveryPoints for AwsRecoveryPoints<'_> {
     }
 }
 
-impl DestroyOps for AwsDestroy {
+impl DestroyOps for AwsDestroy<'_> {
     async fn targets(
         &mut self,
         options: DestroyOptions,

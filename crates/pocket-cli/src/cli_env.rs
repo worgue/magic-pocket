@@ -2,7 +2,7 @@
 //!
 //! 入口の関数は [`CliEnv`] を引数で受け取り、プロセスの cwd・環境変数・AWS の設定を自分では
 //! 読まない (テストは、一時ディレクトリと応答を差し替えた [`Sdk`] を持つ `CliEnv` を渡す)。
-//! 子プロセスへ渡す環境と作業ディレクトリは、ここを通さない (プロセスの環境をそのまま継ぐ)。
+//! 利用者への確認の入力 (stdin) もここから読む ([`CliEnv::read_line`])。
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -18,6 +18,12 @@ pub struct CliEnv {
     vars: BTreeMap<String, String>,
     sdk: OnceCell<Sdk>,
     static_sdk: OnceCell<Sdk>,
+    /// 確認への入力の行 (テスト用。端末の stdin の代わり)
+    #[cfg(test)]
+    stdin: std::sync::Mutex<std::collections::VecDeque<String>>,
+    /// 確認で出した文言 (テスト用)
+    #[cfg(test)]
+    asked: std::sync::Mutex<Vec<String>>,
 }
 
 impl CliEnv {
@@ -34,6 +40,10 @@ impl CliEnv {
             vars,
             sdk: OnceCell::new(),
             static_sdk: OnceCell::new(),
+            #[cfg(test)]
+            stdin: Default::default(),
+            #[cfg(test)]
+            asked: Default::default(),
         })
     }
 
@@ -45,6 +55,40 @@ impl CliEnv {
             vars,
             sdk: OnceCell::new_with(Some(sdk.clone())),
             static_sdk: OnceCell::new_with(Some(sdk)),
+            stdin: Default::default(),
+            asked: Default::default(),
+        }
+    }
+
+    /// 確認への入力を、行ごとに並べる (テスト用。尽きたら「入力が閉じている」になる)
+    #[cfg(test)]
+    pub fn type_lines(&self, lines: &[&str]) {
+        let mut stdin = self.stdin.lock().expect("stdin");
+        stdin.extend(lines.iter().map(|line| format!("{line}\n")));
+    }
+
+    /// 確認で出した文言 (テスト用。聞いた順)
+    #[cfg(test)]
+    pub fn asked(&self) -> Vec<String> {
+        self.asked.lock().expect("asked").clone()
+    }
+
+    /// `prompt` を出して、利用者の入力を 1 行読む。入力が閉じていれば `None`
+    pub fn read_line(&self, prompt: &str) -> std::io::Result<Option<String>> {
+        #[cfg(not(test))]
+        {
+            use std::io::{BufRead as _, Write as _};
+
+            print!("{prompt}");
+            std::io::stdout().flush()?;
+            let mut line = String::new();
+            let read = std::io::stdin().lock().read_line(&mut line)?;
+            Ok((read > 0).then_some(line))
+        }
+        #[cfg(test)]
+        {
+            self.asked.lock().expect("asked").push(prompt.to_string());
+            Ok(self.stdin.lock().expect("stdin").pop_front())
         }
     }
 

@@ -42,8 +42,8 @@ use crate::status::resource::Resource;
 use crate::status::sink::Sink;
 
 /// 確認 (`-y` なら聞かない)。断られたら Python の `click.confirm(abort=True)` と同じく中止
-fn confirm(text: &str, yes: bool) -> Result<()> {
-    if !(Interaction { assume_yes: yes }).confirm(text, false)? {
+fn confirm(cli: &CliEnv, text: &str, yes: bool) -> Result<()> {
+    if !(Interaction::new(cli, yes)).confirm(text, false)? {
         bail!("Aborted!");
     }
     Ok(())
@@ -140,7 +140,7 @@ pub async fn vpc_destroy(cli: &CliEnv, target: &VpcTarget, sink: &mut dyn Sink) 
         sink.warning("No VPC resources found.");
         return Ok(());
     }
-    confirm("VPC を削除しますか？", false)?;
+    confirm(cli, "VPC を削除しますか？", false)?;
     vpc_deploy(&stacks, &efs, &network).delete(&vpc).await?;
     sink.success("VPC was destroyed.");
     Ok(())
@@ -330,7 +330,11 @@ pub async fn delete_pocket_managed(cli: &CliEnv, stage: &str, sink: &mut dyn Sin
             sink.info(&format!(" - {key}"));
         }
         sink.danger("This data cannot be restored!");
-        confirm("Do you realy want to delete pocket managed secrets?", false)?;
+        confirm(
+            cli,
+            "Do you realy want to delete pocket managed secrets?",
+            false,
+        )?;
     }
     let store = AwsSecretStore::new(sdk);
     for (_, sc) in &views {
@@ -380,6 +384,7 @@ pub async fn s3_destroy(cli: &CliEnv, stage: &str, sink: &mut dyn Sink) -> Resul
     }
     sink.danger("S3バケットの全データが失われます。");
     confirm(
+        cli,
         &format!("バケット '{}' を削除しますか？", s3.bucket_name),
         false,
     )?;
@@ -402,6 +407,7 @@ pub async fn rds_destroy(cli: &CliEnv, stage: &str, sink: &mut dyn Sink) -> Resu
     let exists = status != ResourceStatus::NoExist;
     if exists {
         confirm(
+            cli,
             &format!(
                 "RDS Aurora クラスター '{}' を削除しますか？ \
                  (RDS 用の backup plan / selection も削除します)",
@@ -447,6 +453,7 @@ pub async fn dsql_destroy(cli: &CliEnv, stage: &str, sink: &mut dyn Sink) -> Res
         return Ok(());
     }
     confirm(
+        cli,
         &format!("DSQL クラスター '{}' を削除しますか？", dsql.tag_name),
         false,
     )?;
@@ -523,6 +530,7 @@ pub async fn cloudfront_destroy(
     let stage = &target.stage.stage;
     // Python 版と同じく、対象を確かめる前に聞く
     confirm(
+        cli,
         &format!("stage '{stage}' の CloudFront distribution を削除しますか？"),
         yes,
     )?;
@@ -655,7 +663,7 @@ pub async fn cloudfront_prune(
         sink.info(&format!("--dry-run のため削除しません ({total} 件)"));
         return Ok(());
     }
-    confirm(&format!("上記 {total} 件を削除しますか？"), yes)?;
+    confirm(cli, &format!("上記 {total} 件を削除しますか？"), yes)?;
     for (cf, client, keys) in &targets {
         for key in keys {
             client
@@ -682,6 +690,7 @@ pub async fn keys_destroy(
 ) -> Result<()> {
     let stage = &target.stage.stage;
     confirm(
+        cli,
         &format!(
             "stage '{stage}' の CloudFront signing key リソースを削除しますか？\
              (署名済み URL が無効になります)"
@@ -874,7 +883,7 @@ pub async fn waf_destroy(
         store: &store,
         waits: EdgeWaits::default(),
     };
-    let prompt = Interaction { assume_yes: yes };
+    let prompt = Interaction::new(cli, yes);
     waf_destroy_run(&edge, &targets, &prompt, stage, sink).await
 }
 
@@ -892,6 +901,7 @@ pub async fn inbound_destroy(
         bail!("inbound.{name} がありません");
     };
     confirm(
+        cli,
         "受信停止後36時間以上経過し、原本の照合・必要な退避を終えましたか？",
         yes,
     )?;

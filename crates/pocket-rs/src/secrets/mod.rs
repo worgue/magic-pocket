@@ -15,14 +15,8 @@ use crate::error::{PocketError, Result};
 /// 1. managed: pocket_store から一括取得 → expand_secret() で展開
 /// 2. user: 各 spec の store に応じて SM/SSM から個別取得
 pub async fn get_secrets(config: &PocketConfig) -> Result<HashMap<String, String>> {
-    let views: Vec<&SecretsConfig> = [config.secrets.as_ref(), config.shared_secrets.as_ref()]
-        .into_iter()
-        .flatten()
-        .filter(|sc| !(sc.managed.is_empty() && sc.user.is_empty()))
-        .collect();
-    let region = match views.first() {
-        Some(sc) => sc.region.clone(),
-        None => return Ok(HashMap::new()),
+    let Some(region) = secret_views(config).first().map(|sc| sc.region.clone()) else {
+        return Ok(HashMap::new());
     };
 
     // SDK config のロード (credential 解決) は secret 1 件毎に行うと cold start を
@@ -33,12 +27,29 @@ pub async fn get_secrets(config: &PocketConfig) -> Result<HashMap<String, String
         .await;
     let sm_client = aws_sdk_secretsmanager::Client::new(&sdk_config);
     let ssm_client = aws_sdk_ssm::Client::new(&sdk_config);
+    get_secrets_with(config, &sm_client, &ssm_client).await
+}
 
+/// [`get_secrets`] と同じ内容を、渡された client で読む (client の設定を呼び出し側が決める)
+pub async fn get_secrets_with(
+    config: &PocketConfig,
+    sm_client: &aws_sdk_secretsmanager::Client,
+    ssm_client: &aws_sdk_ssm::Client,
+) -> Result<HashMap<String, String>> {
     let mut secrets = HashMap::new();
-    for sc in views {
-        collect_store_secrets(sc, &sm_client, &ssm_client, &mut secrets).await?;
+    for sc in secret_views(config) {
+        collect_store_secrets(sc, sm_client, ssm_client, &mut secrets).await?;
     }
     Ok(secrets)
+}
+
+/// secret を持つ store view (container の store、shared の store の順)
+fn secret_views(config: &PocketConfig) -> Vec<&SecretsConfig> {
+    [config.secrets.as_ref(), config.shared_secrets.as_ref()]
+        .into_iter()
+        .flatten()
+        .filter(|sc| !(sc.managed.is_empty() && sc.user.is_empty()))
+        .collect()
 }
 
 /// store view 1 つ分の managed / user secret を `secrets` へ集める

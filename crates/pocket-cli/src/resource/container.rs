@@ -357,7 +357,22 @@ pub(crate) async fn fresh_secrets(
     let toml_path = find_toml_path(cli)?;
     let content = std::fs::read_to_string(&toml_path)?;
     let config = load_config_from_str(&content, stage, Some(container))?;
-    let secrets: HashMap<String, String> = magic_pocket_rs::secrets::get_secrets(&config).await?;
+    // client は CLI の設定から作る (store view の region は 1 つ)
+    let region = [config.secrets.as_ref(), config.shared_secrets.as_ref()]
+        .into_iter()
+        .flatten()
+        .map(|view| view.region.clone())
+        .next();
+    let Some(region) = region else {
+        return Ok(BTreeMap::new());
+    };
+    let sdk = cli.sdk().await;
+    let secrets: HashMap<String, String> = magic_pocket_rs::secrets::get_secrets_with(
+        &config,
+        &sdk.client::<aws_sdk_secretsmanager::Client>(&region),
+        &sdk.client::<aws_sdk_ssm::Client>(&region),
+    )
+    .await?;
     Ok(secrets.into_iter().collect())
 }
 

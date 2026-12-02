@@ -22,6 +22,8 @@ mod neon_api;
 mod pyrepr;
 mod vpc;
 mod write;
+#[cfg(test)]
+mod write_tests;
 
 use anyhow::{bail, Result};
 use clap::{Args, Subcommand, ValueEnum};
@@ -30,7 +32,7 @@ use magic_pocket_settings::context::{ContainerContext, Context};
 use crate::cli_env::CliEnv;
 use crate::context::load_context_read_only;
 use crate::status::aws::AwsEvaluator;
-use crate::status::sink::Terminal;
+use crate::status::sink::Sink;
 
 #[derive(Subcommand)]
 pub enum ResourceCommand {
@@ -467,25 +469,20 @@ pub enum InboundCommand {
     },
 }
 
-pub async fn run(cli: &CliEnv, command: ResourceCommand) -> Result<()> {
-    let mut sink = Terminal::new();
+pub async fn run(cli: &CliEnv, command: ResourceCommand, sink: &mut dyn Sink) -> Result<()> {
     match command {
-        ResourceCommand::Vpc { command } => vpc::run(cli, command, &mut sink).await,
-        ResourceCommand::Container { command } => container::run(cli, command, &mut sink).await,
-        ResourceCommand::S3 { command } => db::run_s3(cli, command, &mut sink).await,
-        ResourceCommand::Rds { command } => db::run_rds(cli, command, &mut sink).await,
-        ResourceCommand::Dsql { command } => run_dsql(cli, command, &mut sink).await,
-        ResourceCommand::Cloudfront { command } => {
-            edge::run_cloudfront(cli, command, &mut sink).await
-        }
-        ResourceCommand::CloudfrontKeys { command } => {
-            edge::run_keys(cli, command, &mut sink).await
-        }
-        ResourceCommand::CloudfrontWaf { command } => edge::run_waf(cli, command, &mut sink).await,
+        ResourceCommand::Vpc { command } => vpc::run(cli, command, sink).await,
+        ResourceCommand::Container { command } => container::run(cli, command, sink).await,
+        ResourceCommand::S3 { command } => db::run_s3(cli, command, sink).await,
+        ResourceCommand::Rds { command } => db::run_rds(cli, command, sink).await,
+        ResourceCommand::Dsql { command } => run_dsql(cli, command, sink).await,
+        ResourceCommand::Cloudfront { command } => edge::run_cloudfront(cli, command, sink).await,
+        ResourceCommand::CloudfrontKeys { command } => edge::run_keys(cli, command, sink).await,
+        ResourceCommand::CloudfrontWaf { command } => edge::run_waf(cli, command, sink).await,
         ResourceCommand::Image { command } => container::run_image(cli, command).await,
-        ResourceCommand::Neon { command } => neon::run(cli, command, &mut sink).await,
+        ResourceCommand::Neon { command } => neon::run(cli, command, sink).await,
         ResourceCommand::Inbound { target, command } => {
-            inbound::run(cli, &target, command, &mut sink).await
+            inbound::run(cli, &target, command, sink).await
         }
     }
 }

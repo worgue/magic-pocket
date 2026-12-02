@@ -107,7 +107,7 @@ pub struct StaticBeforeLambda<'a> {
     pub cli: &'a CliEnv,
     pub sdk: Sdk,
     pub stage: String,
-    pub prompt: Interaction,
+    pub prompt: Interaction<'a>,
     pub handled: bool,
 }
 
@@ -158,16 +158,12 @@ pub async fn deploy(cli: &CliEnv, args: DjangoDeployArgs, sink: &mut dyn Sink) -
         bail!("{REMOVED_SKIP_CHECK_EXISTING}");
     }
     let sdk = cli.sdk().await.clone();
-    let prompt = Interaction {
-        assume_yes: args.yes,
-    };
+    let prompt = Interaction::new(cli, args.yes);
     let mut hook = StaticBeforeLambda {
         cli,
         sdk: sdk.clone(),
         stage: args.stage.clone(),
-        prompt: Interaction {
-            assume_yes: args.yes,
-        },
+        prompt: Interaction::new(cli, args.yes),
         handled: false,
     };
     crate::deploy::run::run_with_hook(
@@ -180,6 +176,7 @@ pub async fn deploy(cli: &CliEnv, args: DjangoDeployArgs, sink: &mut dyn Sink) -
             yes: args.yes,
         },
         &mut hook,
+        sink,
     )
     .await?;
     post_deploy(
@@ -201,7 +198,7 @@ pub async fn deploy(cli: &CliEnv, args: DjangoDeployArgs, sink: &mut dyn Sink) -
 pub async fn post_deploy(
     cli: &CliEnv,
     stage: &str,
-    prompt: &Interaction,
+    prompt: &Interaction<'_>,
     openpath: Option<&str>,
     skip_migrate: bool,
     static_handled: bool,

@@ -1,8 +1,8 @@
 //! 確認プロンプト (Python 版 `cli/interaction.py` と `click.confirm`)。
 
-use std::io::{BufRead as _, Write as _};
-
 use anyhow::{bail, Result};
+
+use crate::cli_env::CliEnv;
 
 /// 利用者への確認。テストでは答えを差し替える
 pub trait Prompt {
@@ -15,24 +15,28 @@ pub trait Prompt {
 }
 
 /// 端末 (stdin) に聞く [`Prompt`]
-pub struct Interaction {
+pub struct Interaction<'e> {
     pub assume_yes: bool,
+    cli: &'e CliEnv,
 }
 
-/// `text [Y/n]: ` と聞く。空の入力は `default`、入力が閉じていれば中止
-fn ask(text: &str, default: bool) -> Result<bool> {
-    let suffix = if default { "[Y/n]" } else { "[y/N]" };
-    loop {
-        print!("{text} {suffix}: ");
-        std::io::stdout().flush()?;
-        let mut line = String::new();
-        if std::io::stdin().lock().read_line(&mut line)? == 0 {
-            println!();
-            bail!("Aborted!");
-        }
-        match parse_answer(&line, default) {
-            Some(answer) => return Ok(answer),
-            None => println!("Error: invalid input"),
+impl<'e> Interaction<'e> {
+    pub fn new(cli: &'e CliEnv, assume_yes: bool) -> Self {
+        Self { assume_yes, cli }
+    }
+
+    /// `text [Y/n]: ` と聞く。空の入力は `default`、入力が閉じていれば中止
+    fn ask(&self, text: &str, default: bool) -> Result<bool> {
+        let suffix = if default { "[Y/n]" } else { "[y/N]" };
+        loop {
+            let Some(line) = self.cli.read_line(&format!("{text} {suffix}: "))? else {
+                println!();
+                bail!("Aborted!");
+            };
+            match parse_answer(&line, default) {
+                Some(answer) => return Ok(answer),
+                None => println!("Error: invalid input"),
+            }
         }
     }
 }
@@ -47,19 +51,19 @@ pub fn parse_answer(line: &str, default: bool) -> Option<bool> {
     }
 }
 
-impl Prompt for Interaction {
+impl Prompt for Interaction<'_> {
     fn confirm(&self, text: &str, default: bool) -> Result<bool> {
         if self.assume_yes {
             return Ok(true);
         }
-        ask(text, default)
+        self.ask(text, default)
     }
 
     fn confirm_explicit(&self, text: &str) -> Result<bool> {
         if self.assume_yes {
             return Ok(false);
         }
-        ask(text, false)
+        self.ask(text, false)
     }
 
     fn asks_explicitly(&self) -> bool {
@@ -138,7 +142,12 @@ mod tests {
 
     #[test]
     fn test_assume_yes_never_approves_explicit_confirmation() {
-        let prompt = Interaction { assume_yes: true };
+        let cli = crate::testing::cli_env(
+            std::path::Path::new("/"),
+            &[],
+            crate::testing::mock_sdk(&[]),
+        );
+        let prompt = Interaction::new(&cli, true);
         assert!(prompt.confirm("消しますか？", false).unwrap());
         assert!(!prompt.confirm_explicit("データも消しますか？").unwrap());
     }

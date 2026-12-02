@@ -423,7 +423,7 @@ pub async fn run(cli: &CliEnv, command: NeonCommand, sink: &mut dyn Sink) -> Res
             branch_out(&api, neon, base, sink).await
         }
         NeonCommand::Delete { stage, yes } => {
-            let prompt = Interaction { assume_yes: yes };
+            let prompt = Interaction::new(cli, yes);
             let text = format!(
                 "stage '{}' の Neon ブランチを削除しますか？(データは失われます)",
                 stage.stage

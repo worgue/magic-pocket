@@ -985,7 +985,7 @@ pub async fn run(
             resume,
             job_id,
         } => {
-            let prompt = Interaction { assume_yes: yes };
+            let prompt = Interaction::new(cli, yes);
             let request = restore_request(
                 recovery_point_arn.as_deref(),
                 latest,

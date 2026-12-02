@@ -34,7 +34,7 @@ use crate::stack::ops::{cfn_status, stack_outputs, ResourceStatus};
 use crate::status::aws::AwsEvaluator;
 use crate::status::report::Evaluator as _;
 use crate::status::resource::{resources, Resource};
-use crate::status::sink::{Sink, Terminal};
+use crate::status::sink::Sink;
 
 /// `deploy` / `promote` の引数
 pub struct DeployArgs {
@@ -61,8 +61,8 @@ fn load(cli: &CliEnv, stage: &str, promote: Option<&str>) -> Result<(Context, Pa
     Ok((ctx, toml_dir))
 }
 
-pub async fn run(cli: &CliEnv, args: DeployArgs) -> Result<()> {
-    run_with_hook(cli, args, &mut pipeline::NoHook).await
+pub async fn run(cli: &CliEnv, args: DeployArgs, sink: &mut dyn Sink) -> Result<()> {
+    run_with_hook(cli, args, &mut pipeline::NoHook, sink).await
 }
 
 /// [`run`] に、Lambda の更新の直前に呼ぶ処理を足したもの (`pocket django deploy`)
@@ -70,6 +70,7 @@ pub async fn run_with_hook(
     cli: &CliEnv,
     args: DeployArgs,
     hook: &mut impl pipeline::BeforeLambdaUpdate,
+    sink: &mut dyn Sink,
 ) -> Result<()> {
     let sdk = cli.sdk().await.clone();
     crate::image_build::check_aws_credentials(&sdk).await?;
@@ -86,15 +87,13 @@ pub async fn run_with_hook(
         stage: args.stage,
         promote: args.promote,
         openpath: args.openpath,
-        prompt: Interaction {
-            assume_yes: args.yes,
-        },
+        prompt: Interaction::new(cli, args.yes),
         uploaded: BTreeSet::new(),
     };
     let options = DeployOptions {
         skip_frontend: args.skip_frontend,
     };
-    pipeline::run_with_hook(&mut ops, options, hook, &mut Terminal::new()).await
+    pipeline::run_with_hook(&mut ops, options, hook, sink).await
 }
 
 /// AWS に繋いだ [`Ops`]
@@ -107,7 +106,7 @@ struct AwsOps<'e> {
     promote: Option<String>,
     openpath: Option<String>,
     state: StateStore,
-    prompt: Interaction,
+    prompt: Interaction<'e>,
     /// Lambda の更新より先に upload した (cloudfront, route)
     uploaded: BTreeSet<(String, String)>,
 }

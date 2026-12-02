@@ -28,6 +28,8 @@ pub mod pipeline;
 pub mod poll;
 pub mod rds;
 pub mod run;
+#[cfg(test)]
+mod run_tests;
 pub mod s3;
 pub mod secret_store;
 pub mod stacks;

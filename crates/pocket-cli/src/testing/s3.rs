@@ -224,6 +224,11 @@ impl FakeS3 {
         self.lock().buckets.contains_key(bucket)
     }
 
+    /// 今ある bucket の名前
+    pub fn buckets(&self) -> BTreeSet<String> {
+        self.lock().buckets.keys().cloned().collect()
+    }
+
     pub fn keys(&self, bucket: &str) -> BTreeSet<String> {
         self.lock()
             .buckets
@@ -748,4 +753,32 @@ impl BucketSettings {
             });
         vec![block, cors, versioning, lifecycle, policy]
     }
+}
+
+/// public access を全部ふさぐ設定 (pocket が bucket に必ず入れる)
+pub fn all_blocked() -> PublicAccessBlockConfiguration {
+    PublicAccessBlockConfiguration::builder()
+        .block_public_acls(true)
+        .ignore_public_acls(true)
+        .block_public_policy(true)
+        .restrict_public_buckets(true)
+        .build()
+}
+
+/// [`all_blocked`] の PutPublicAccessBlock だけを受け、書いた bucket を記録する rule
+pub fn put_all_blocked() -> (Rule, Arc<Mutex<Vec<String>>>) {
+    use aws_sdk_s3::operation::put_public_access_block::PutPublicAccessBlockOutput;
+
+    let written = Arc::new(Mutex::new(Vec::new()));
+    let record = written.clone();
+    let rule = mock!(Client::put_public_access_block)
+        .match_requests(|request| {
+            request.public_access_block_configuration() == Some(&all_blocked())
+        })
+        .then_compute_output(move |request| {
+            let bucket = request.bucket().expect("bucket").to_string();
+            record.lock().expect("lock").push(bucket);
+            PutPublicAccessBlockOutput::builder().build()
+        });
+    (rule, written)
 }

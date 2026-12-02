@@ -173,7 +173,7 @@ pub async fn run(cli: &CliEnv, command: WafCommand) -> Result<()> {
                     ip_remove(&api, outputs.as_ref(), &stack, &cidr, sink).await
                 }
                 IpCommand::Clear { yes, .. } => {
-                    let prompt = Interaction { assume_yes: yes };
+                    let prompt = Interaction::new(cli, yes);
                     ip_clear(&api, outputs.as_ref(), &stack, &prompt, sink).await
                 }
             }

@@ -19,7 +19,7 @@ use aws_sdk_s3::operation::put_bucket_versioning::PutBucketVersioningOutput;
 use aws_sdk_s3::operation::put_public_access_block::PutPublicAccessBlockOutput;
 use aws_sdk_s3::types::{
     BucketVersioningStatus, CorsRule, ExpirationStatus, LifecycleExpiration, LifecycleRule,
-    LifecycleRuleFilter, NoncurrentVersionExpiration, PublicAccessBlockConfiguration,
+    LifecycleRuleFilter, NoncurrentVersionExpiration,
 };
 use aws_sdk_s3::Client;
 use aws_sdk_sts::operation::get_caller_identity::GetCallerIdentityOutput;
@@ -31,7 +31,7 @@ use super::{fail, ok, status_of};
 use crate::aws_util::Sdk;
 use crate::testing::cfn::FakeCfn;
 use crate::testing::http::HttpRecorder;
-use crate::testing::s3::{BucketSettings, FakeS3};
+use crate::testing::s3::{all_blocked, BucketSettings, FakeS3};
 use crate::testing::{mock_sdk, mock_sdk_at, no_orphans, Project};
 
 const REGION: &str = "ap-southeast-1";
@@ -85,15 +85,6 @@ const S3_PLAIN: &str = r#"
 is_default = true
 origin_path = "/web"
 "#;
-
-fn all_blocked() -> PublicAccessBlockConfiguration {
-    PublicAccessBlockConfiguration::builder()
-        .block_public_acls(true)
-        .ignore_public_acls(true)
-        .block_public_policy(true)
-        .restrict_public_buckets(true)
-        .build()
-}
 
 fn full_cors() -> Vec<CorsRule> {
     let rule = CorsRule::builder()

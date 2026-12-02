@@ -205,7 +205,7 @@ pub async fn run(cli: &CliEnv, command: DjangoCommand, sink: &mut dyn Sink) -> R
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
             let environ = environ_installed(cli);
-            let prompt = Interaction { assume_yes: false };
+            let prompt = Interaction::new(cli, false);
             init(
                 &dir,
                 &project_name,
@@ -290,7 +290,7 @@ pub async fn run(cli: &CliEnv, command: DjangoCommand, sink: &mut dyn Sink) -> R
         } => deploy::storage_upload(cli, &stage, &storage, delete, dryrun, sink).await,
         DjangoCommand::Storages { stage } => deploy::print_storages(cli, stage.as_deref()),
         DjangoCommand::Resetdb { stage, yes } => {
-            resetdb_confirm(&stage, &Interaction { assume_yes: yes }, sink)?;
+            resetdb_confirm(&stage, &Interaction::new(cli, yes), sink)?;
             let (context, _) = load_context_read_only(cli, &stage)?;
             let handler = management_command_handler(cli, &context, sink)?;
             let api = AwsManage::new(&cli.sdk().await.clone(), &handler.region);
@@ -1566,7 +1566,8 @@ command = "pocket.django.lambda_handlers.management_command_handler"
                 (Style::Danger, "全テーブルとデータが削除されます。"),
             ]
         );
-        let prompt = Interaction { assume_yes: true };
+        let cli = crate::testing::cli_env(Path::new("/"), &[], crate::testing::mock_sdk(&[]));
+        let prompt = Interaction::new(&cli, true);
         resetdb_confirm("dev", &prompt, &mut Recorded::default()).unwrap();
     }
 }
