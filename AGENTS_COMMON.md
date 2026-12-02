@@ -192,7 +192,10 @@ forge の VM (コンテナ) はメモリの上限が約 4GB で、超えても O
   少なければ、署名した HTTP で呼ぶ = `crates/pocket-cli/src/ec2.rs` と `deploy/upload.rs` の
   CloudFront の invalidation)。
   実測 (dev profile、rustc 1 個の最大 RSS。2026-12-01): ssm 2.3GB / rds 2.0GB / CLI 本体 1.7GB /
-  iam 1.6GB / s3・lambda・cloudwatchlogs・backup 1.5GB / sesv2・cloudformation 1.2GB / wafv2 1.1GB
+  iam 1.6GB / s3・lambda・cloudwatchlogs・backup 1.5GB / sesv2・cloudformation 1.2GB / wafv2 1.1GB。
+  CLI の test target (`cargo test` が作る、テスト込みの CLI 本体) は 2.0GB (2026-12-02)。
+  **CLI のテストを大きく足したら測り直す** (`/proc/<pid>/status` の `VmHWM`)。2GB を大きく超えるなら、
+  テストを別の test target (`crates/pocket-cli/tests/`) に分けることを検討する
 - 依存が全部作り直しになる操作 (profile や feature の変更、別の target dir) を試すときも、
   `just cargo <引数>` で回す (上限を超えたら固まらずに止まる)。`target/` の作り直しは
   `just target-gc` (メモリの上限・最大メモリ・フルビルドの時間を表示する)。target-gc のフルビルドは
@@ -202,6 +205,44 @@ forge の VM (コンテナ) はメモリの上限が約 4GB で、超えても O
   `anon` で見る (2026-12-01 の root: 並列 1 で anon 最大 2.2GB、並列 2 で 3.1GB)
 - dev profile や feature の構成を変える commit では、workflow の rust-cache の `prefix-key` を上げる
   (古い cache の上にフルビルドが載ると runner のディスクが尽きる)
+
+## CLI のテスト
+
+CLI (`crates/pocket-cli`) の挙動は Rust のテスト (各 module の `#[cfg(test)]`) で確かめる。AWS の応答は
+`aws-smithy-mocks` の rule で差し替え、外のプロセス (moto 等の server) は立てない。
+
+- **差し替え口**: AWS の client は `aws_util::Sdk` から、実行した dir・環境変数・確認の入力は
+  `cli_env::CliEnv` から取る。出力は `Sink` に書く。入口の関数はどれも `cli: &CliEnv` と
+  `sink: &mut dyn Sink` を受け取るので、テストは `crate::testing` の補助 (`mock_sdk` / `cli_env` /
+  `Project`) で作った `CliEnv` と `Recorded` (出力の記録) を渡して入口から通す。
+  **新しいコードで `std::env::var` / `std::env::current_dir` / `println!` / 自前の `SdkConfig` を
+  直接使わない** (テストから差し替えられなくなる)
+- **(A) 応答の rule** (`mock!(Client::operation)`): request の中身と、応答・エラーの読み方を確かめる。
+  **書き込みの rule は、呼ばれた回数 (`rule.num_calls()`) と request の値 (`match_requests`) を
+  必ず確かめる** (応答を登録しただけで通るテストにしない)。rule に合わない request は panic するので、
+  呼ぶはずのない API を呼んだテストは落ちる
+- **(B) 状態を持つ fake** (`crate::testing` の `FakeS3` / `FakeSecrets` / `FakeCfn`、署名した HTTP を
+  受ける `HttpRecorder`): 書いたものを読み戻す・競合する、という状態の連動を確かめるときに使う。
+  fake は書き込みの記録 (`writes()`) を持つ。「壊さない・上げ直さない」テストは書き込みが 0 回で
+  あることを、書くテストは書いた後の状態と記録を確かめる
+- **fake のエラーは、実 AWS と同じ model 済みの型で返す**
+  (`XxxError::ResourceNotFoundException(…)`。`generic` で返すと、`is_resource_not_found_exception()` で
+  判定しているコードが実 AWS と違う経路を通る)
+- **テストコードから SDK の `.send()` を呼ばない** (deploy 権限の同期テストが `crates/pocket-cli/src` の
+  `.send()` を走査している)。テストの準備は、rule の応答か fake の状態を直接置く
+- 入口から通すテストは `#[tokio::test(flavor = "multi_thread")]` にし (context の読み込みが
+  `block_in_place` を使う)、入口の future は `Box::pin(…).await` で呼ぶ (future が大きく、テストの
+  thread の stack に載らない)。待ち時間 (IAM の伝播待ち・Lambda の更新待ち) は `cfg!(test)` で 0 にしてある
+- **(C) バイナリを実行するテスト** (`tests/test_cli_bin.py` ほか、`pocket_rs_bin` の fixture が
+  cargo build したバイナリを pytest から実行する): プロセスの入口でしか確かめられないこと
+  (引数の誤りの終了コード・`Error: ` の形・環境変数から読む stage・pocket.toml の探索・`version`) と、
+  runtime と同じ入力を読んだ出力の照合 (`settings` / `django init`) だけ。AWS を呼ぶコマンドは実行しない
+- **runtime (Python) との取り決めは共有の vector で固定する**: `pocket context` の出力
+  (`tests/data/context_vectors` の `masked_text`)、django の storage の解決
+  (`tests/data/django_storages`)、managed secret の保存の形 (`tests/data/secret_store_vectors.json`。
+  これだけは手で書く)。runtime 側を変えたら `just vectors` で作り直し、pytest (vector が最新であること) と
+  `just cargo test -p magic-pocket-cli-rs` を両方 green にする
+- `pocket/` (runtime) のテストは、これまでどおり pytest と in-process の moto (`mock_aws`) で書く
 
 ## 検査の置き場所 (pre-commit / pre-push / CI)
 
