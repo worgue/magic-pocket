@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Response><Errors><Error><Code>InvalidGroup.NotFound</Code><Message>The security group 'sg-00000000000000001' does not exist</Message></Error></Errors><RequestID>00000000-0000-4000-8000-aaaaaaaa0008</RequestID></Response>

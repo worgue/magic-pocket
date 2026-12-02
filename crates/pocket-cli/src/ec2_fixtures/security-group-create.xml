@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CreateSecurityGroupResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/">
+    <requestId>00000000-0000-4000-8000-aaaaaaaa0006</requestId>
+    <return>true</return>
+    <groupId>sg-00000000000000001</groupId>
+    <securityGroupArn>arn:aws:ec2:ap-northeast-1:000000000001:security-group/sg-00000000000000001</securityGroupArn>
+    <tagSet>
+        <item>
+            <key>Name</key>
+            <value>pocket-fixture-a</value>
+        </item>
+    </tagSet>
+</CreateSecurityGroupResponse>

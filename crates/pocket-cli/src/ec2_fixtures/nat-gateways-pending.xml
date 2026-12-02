@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<DescribeNatGatewaysResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/">
+    <requestId>00000000-0000-4000-8000-aaaaaaaa0015</requestId>
+    <natGatewaySet>
+        <item>
+            <attachedApplianceSet/>
+            <autoProvisionZones>disabled</autoProvisionZones>
+            <autoScalingIps>disabled</autoScalingIps>
+            <availabilityMode>zonal</availabilityMode>
+            <connectivityType>public</connectivityType>
+            <createTime>2026-12-02T05:19:41.000Z</createTime>
+            <natGatewayAddressSet>
+                <item>
+                    <allocationId>eipalloc-00000000000000001</allocationId>
+                    <isPrimary>true</isPrimary>
+                    <networkInterfaceId>eni-00000000000000001</networkInterfaceId>
+                    <privateIp>10.0.0.1</privateIp>
+                    <status>associating</status>
+                </item>
+            </natGatewayAddressSet>
+            <natGatewayId>nat-00000000000000001</natGatewayId>
+            <state>pending</state>
+            <subnetId>subnet-00000000000000001</subnetId>
+            <tagSet>
+                <item>
+                    <key>Name</key>
+                    <value>pocket-fixture</value>
+                </item>
+            </tagSet>
+            <vpcId>vpc-00000000000000001</vpcId>
+        </item>
+    </natGatewaySet>
+</DescribeNatGatewaysResponse>

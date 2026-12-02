@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Response><Errors><Error><Code>DependencyViolation</Code><Message>resource sg-00000000000000001 has a dependent object</Message></Error></Errors><RequestID>00000000-0000-4000-8000-aaaaaaaa0009</RequestID></Response>

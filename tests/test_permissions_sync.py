@@ -507,6 +507,8 @@ _RUST_NON_AWS_SENDS: set[tuple[str, str]] = {
     ("waf.rs", "fetch_text"),
     # 署名した HTTP で呼ぶ CloudFront の API。Action は _RUST_SIGNED_HTTP で宣言する
     ("deploy/upload.rs", "create_invalidation"),
+    # 署名した HTTP で呼ぶ EC2 の API。Action は _RUST_SIGNED_HTTP で宣言する
+    ("ec2.rs", "call"),
 }
 
 # SDK を使わず、署名した HTTP (aws_sigv4) で直接呼ぶ API。
@@ -514,6 +516,13 @@ _RUST_NON_AWS_SENDS: set[tuple[str, str]] = {
 # ファイルの中で呼ぶ API を増やしたときは、ここに Action を足す (機械では追えない)。
 _RUST_SIGNED_HTTP: dict[str, list[str]] = {
     "deploy/upload.rs": ["cloudfront:CreateInvalidation"],
+    "ec2.rs": [
+        "ec2:DescribeSecurityGroups",
+        "ec2:CreateSecurityGroup",
+        "ec2:DeleteSecurityGroup",
+        "ec2:DescribeNatGateways",
+        "ec2:DescribeNetworkInterfaces",
+    ],
 }
 
 _RUST_SEND = re.compile(r"\.\s*(?:send|into_paginator)\s*\(\s*\)")
@@ -836,8 +845,8 @@ def test_rust_analyzer_tracks_known_callsites():
     assert ("ssm", "put_parameter") in calls
     # paginator
     assert ("s3", "list_objects_v2") in calls
-    # `Client::new(..)` から直接呼ぶ + feature `ec2` の後ろ (ec2.rs)
-    assert ("ec2", "create_security_group") in calls
+    # `Client::new(..)` から直接呼ぶ (deploy/destroy_run.rs)
+    assert ("codebuild", "batch_get_projects") in calls
     # crate 名と service 名が違う
     assert "cloudfront-keyvaluestore" in services
     assert ("resourcegroupstaggingapi", "tag_resources") in calls
