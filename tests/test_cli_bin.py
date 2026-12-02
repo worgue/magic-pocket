@@ -9,12 +9,12 @@ pocket のバイナリは tests/conftest.py の fixture が cargo build する�
 
 from __future__ import annotations
 
+import os
 import subprocess
 from importlib.metadata import version
 from pathlib import Path
 
 import pytest
-from conftest import PocketRs
 
 STAGE = "dev"
 
@@ -46,23 +46,45 @@ sources = [
 
 
 class Bin:
-    def __init__(self, pocket_rs: PocketRs, root: Path):
-        self.pocket_rs = pocket_rs
+    """pocket を project の dir で、AWS に届かない環境変数で実行する。
+
+    ここのテストは AWS を呼ばない。誤って呼んでも実 AWS に届かないよう、credential は
+    ダミーに、endpoint は誰も listen していない port にする。
+    """
+
+    def __init__(self, binary: Path, root: Path):
+        self.binary = binary
         self.root = root
+        self.env = {
+            **os.environ,
+            "AWS_ENDPOINT_URL": "http://127.0.0.1:9",
+            "AWS_ACCESS_KEY_ID": "testing",
+            "AWS_SECRET_ACCESS_KEY": "testing",
+            "AWS_DEFAULT_REGION": "ap-northeast-1",
+            "COLUMNS": "500",
+        }
+        self.env.pop("AWS_SESSION_TOKEN", None)
+        self.env.pop("POCKET_DEPLOY_STAGE", None)
 
     def run(
         self, *args: str, cwd: Path | None = None, env: dict | None = None
     ) -> subprocess.CompletedProcess[str]:
-        return self.pocket_rs.run(cwd or self.root, *args, env=env)
+        return subprocess.run(  # noqa: S603 shell=False + 制御された引数
+            [str(self.binary), *args],
+            cwd=cwd or self.root,
+            env={**self.env, **(env or {})},
+            capture_output=True,
+            text=True,
+        )
 
 
 @pytest.fixture
-def prj(tmp_path: Path, pocket_rs: PocketRs) -> Bin:
+def prj(tmp_path: Path, pocket_rs_bin: Path) -> Bin:
     root = tmp_path / "prj"
     (root / "data" / "img").mkdir(parents=True)
     (root / "pocket.toml").write_text(TOML)
     (root / "data" / "img" / "a.jpg").write_bytes(b"A")
-    return Bin(pocket_rs, root)
+    return Bin(pocket_rs_bin, root)
 
 
 def _map(prj: Bin) -> Path:
