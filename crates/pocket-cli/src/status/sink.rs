@@ -11,7 +11,8 @@ pub enum Stream {
     Stderr,
 }
 
-/// Python 版の `echo` の種類 (theme の色)。`Plain` は `print` (stdout、無色)
+/// Python 版の `echo` の種類 (theme の色)。`Plain` は無色 (stdout の `print` と、stderr の
+/// [`Sink::note`])
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Style {
     Success,
@@ -56,6 +57,10 @@ pub trait Sink {
     }
     fn log(&mut self, text: &str) {
         self.emit(Stream::Stderr, Style::Log, text);
+    }
+    /// 色を付けない stderr (static 系の進捗と結果。Python 版の `click.echo(err=True)`)
+    fn note(&mut self, text: &str) {
+        self.emit(Stream::Stderr, Style::Plain, text);
     }
     /// Python の `print` (stdout)
     fn print(&mut self, text: &str) {

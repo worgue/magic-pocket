@@ -19,6 +19,8 @@ use aws_smithy_mocks::{MockResponseInterceptor, Rule, RuleMode};
 use crate::aws_util::Sdk;
 use crate::cli_env::CliEnv;
 
+pub mod s3;
+
 /// テストの AWS の region (rule が region を見ないテストの既定)
 pub const REGION: &str = "ap-northeast-1";
 

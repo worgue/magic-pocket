@@ -41,6 +41,7 @@ use crate::release::{
     decode_release, encode_current, encode_release, now_iso8601_utc, release_key, CurrentDocument,
 };
 use crate::sources::{enumerate_sources, LocalFile};
+use crate::status::sink::Sink;
 
 /// 単一 PUT の上限。第 1 段は multipart を使わない
 const SINGLE_PUT_LIMIT: u64 = 5 * 1024 * 1024 * 1024;
@@ -329,7 +330,7 @@ impl StaticPublisher {
     }
 
     /// map が git で未 commit / 作業ツリーと差があれば理由を返す。git 外は None
-    pub fn map_dirty_reason(&self) -> Option<String> {
+    pub fn map_dirty_reason(&self, sink: &mut dyn Sink) -> Option<String> {
         let output = match Command::new("git")
             .args(["status", "--porcelain", "--"])
             .arg(self.map_file())
@@ -338,18 +339,18 @@ impl StaticPublisher {
         {
             Ok(o) => o,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                warn("git が無いため map の commit 状態を確認できません");
+                sink.note("git が無いため map の commit 状態を確認できません");
                 return None;
             }
             Err(e) => {
-                warn(&format!(
+                sink.note(&format!(
                     "git を実行できないため map の commit 状態を確認できません: {e}"
                 ));
                 return None;
             }
         };
         if !output.status.success() {
-            warn(&format!(
+            sink.note(&format!(
                 "git repo ではないため map の commit 状態を確認できません: {}",
                 String::from_utf8_lossy(&output.stderr).trim()
             ));
@@ -545,7 +546,11 @@ impl StaticPublisher {
 
     // --- publish ---
 
-    pub async fn publish(self: Arc<Self>, opts: PublishOptions) -> Result<PublishResult> {
+    pub async fn publish(
+        self: Arc<Self>,
+        opts: PublishOptions,
+        sink: &mut dyn Sink,
+    ) -> Result<PublishResult> {
         // 開始時点の current。最後の If-Match に同じ値を使い、途中で別の publish が
         // 切り替えていたら競合として止める。切り替えない publish は current に触らない
         let current_etag = if opts.switch {
@@ -555,11 +560,11 @@ impl StaticPublisher {
         };
 
         let mut files = self.enumerate_sources()?;
-        eprintln!(
+        sink.note(&format!(
             "[{}] {} ファイルを hash します",
             self.route_label(),
             files.len()
-        );
+        ));
         self.hash_files(&mut files).await?;
         let local_map = self.build_map(&files)?;
         let by_path: HashMap<String, LocalFile> =
@@ -567,14 +572,14 @@ impl StaticPublisher {
 
         let static_map = if opts.hash_generate {
             let path = self.write_map(&local_map)?;
-            eprintln!(
+            sink.note(&format!(
                 "map を書きました: {} (release {})",
                 path.display(),
                 local_map.release_id()
-            );
+            ));
             local_map
         } else {
-            self.read_committed_map(opts.allow_dirty)?
+            self.read_committed_map(opts.allow_dirty, sink)?
         };
 
         let existing = self.list_existing().await?;
@@ -615,15 +620,15 @@ impl StaticPublisher {
             targets.push((key, local.clone()));
         }
 
-        eprintln!(
+        sink.note(&format!(
             "[{}] upload {} 件 (skip {}, 照合 {})",
             self.route_label(),
             targets.len(),
             result.skipped,
             result.verified
-        );
+        ));
         self.clone()
-            .transfer(targets, Arc::new(existing), opts.adopt, &mut result)
+            .transfer(targets, Arc::new(existing), opts.adopt, &mut result, sink)
             .await?;
         self.put_release_table(&static_map).await?;
         let counts = format!(
@@ -631,11 +636,11 @@ impl StaticPublisher {
             result.uploaded, result.copied, result.skipped, result.verified
         );
         if !opts.switch {
-            eprintln!(
+            sink.note(&format!(
                 "[{}] release {} を上げました ({counts})。current は切り替えていません (切り替えは `pocket static switch`)",
                 self.route_label(),
                 static_map.release_id(),
-            );
+            ));
             return Ok(result);
         }
         let document = build_current_document(
@@ -644,24 +649,24 @@ impl StaticPublisher {
             &now_iso8601_utc(),
         );
         self.put_current(&document, current_etag.as_deref()).await?;
-        eprintln!(
+        sink.note(&format!(
             "[{}] release {} を公開しました ({counts})",
             self.route_label(),
             static_map.release_id(),
-        );
+        ));
         Ok(result)
     }
 
-    fn read_committed_map(&self, allow_dirty: bool) -> Result<StaticMap> {
+    fn read_committed_map(&self, allow_dirty: bool, sink: &mut dyn Sink) -> Result<StaticMap> {
         let static_map = self.read_map()?;
-        if let Some(reason) = self.map_dirty_reason() {
+        if let Some(reason) = self.map_dirty_reason(sink) {
             if !allow_dirty {
                 bail!(
                     "{}: {reason}。commit してから publish するか、--allow-dirty を付けてください",
                     self.map_file().display()
                 );
             }
-            warn(&format!(
+            sink.note(&format!(
                 "{}: {reason} (--allow-dirty)",
                 self.map_file().display()
             ));
@@ -729,6 +734,7 @@ impl StaticPublisher {
         existing: Arc<HashMap<String, String>>,
         adopt: bool,
         result: &mut PublishResult,
+        sink: &mut dyn Sink,
     ) -> Result<()> {
         let total = targets.len();
         let semaphore = Arc::new(Semaphore::new(self.jobs));
@@ -769,7 +775,7 @@ impl StaticPublisher {
             }
             done += 1;
             if done.is_multiple_of(500) || done == total {
-                eprintln!("  {done} / {total}");
+                sink.note(&format!("  {done} / {total}"));
             }
         }
         Ok(())
@@ -841,7 +847,12 @@ impl StaticPublisher {
     /// release 表と、表が参照する object が全部あることを確かめてから current を書く
     /// (purge 後の release に切り替えて 404 を配らない)。今の current と同じ release でも
     /// 確認は通し、省くのは書き込みだけ。`map_sha256` は map から切り替えるときだけ渡す
-    pub async fn switch(&self, release_id: &str, map_sha256: Option<&str>) -> Result<()> {
+    pub async fn switch(
+        &self,
+        release_id: &str,
+        map_sha256: Option<&str>,
+        sink: &mut dyn Sink,
+    ) -> Result<()> {
         check_release_id(release_id)?;
         let label = self.route_label();
         let before = self.current_with_etag().await?;
@@ -902,17 +913,17 @@ impl StaticPublisher {
             if self.current_etag().await?.as_deref() != expected_etag {
                 bail!(CURRENT_CONFLICT);
             }
-            eprintln!(
+            sink.note(&format!(
                 "[{label}] release {release_id} は既に current です (current は書き換えていません)"
-            );
+            ));
             return Ok(());
         }
         let new_document = build_current_document(release_id, map_sha256, &now_iso8601_utc());
         self.put_current(&new_document, expected_etag).await?;
-        eprintln!(
+        sink.note(&format!(
             "[{label}] current を {} → {release_id} に切り替えました",
             before_release.unwrap_or("無し")
-        );
+        ));
         Ok(())
     }
 
@@ -1065,7 +1076,8 @@ fn check_rel_key_collisions(static_map: &StaticMap) -> Result<()> {
     Ok(())
 }
 
-pub fn warn(message: &str) {
+/// 並列の転送の中から出す警告 (sink を持ち込めないので、stderr へ直接出す)
+fn warn(message: &str) {
     eprintln!("{message}");
 }
 
