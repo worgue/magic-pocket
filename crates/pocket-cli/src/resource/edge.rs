@@ -130,9 +130,10 @@ async fn edge(kind: Kind, command: EdgeCommand, sink: &mut dyn Sink) -> Result<(
     match command {
         EdgeCommand::Yaml(target) => yaml(kind, &target, sink).await,
         EdgeCommand::Status(target) => status(kind, &target, sink).await,
-        EdgeCommand::Destroy { target, yes } => {
-            super::write::edge_destroy(kind == Kind::Keys, &target, yes, sink).await
-        }
+        EdgeCommand::Destroy { target, yes } => match kind {
+            Kind::Keys => super::write::keys_destroy(&target, yes, sink).await,
+            _ => super::write::waf_destroy(&target, yes, sink).await,
+        },
     }
 }
 

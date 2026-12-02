@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context as _, Result};
 use magic_pocket_settings::context::{CloudFrontContext, Context, RouteContext};
 
 use super::container::{fresh_secrets, lambda_env, target_handlers};
@@ -17,7 +17,7 @@ use crate::aws_util::{regional_config, sdk_error};
 use crate::context::load_context;
 use crate::deploy::backup::{AwsBackup, BackupDeploy};
 use crate::deploy::dsql::AwsDsql;
-use crate::deploy::edge::{EdgeDeploy, EdgeWaits};
+use crate::deploy::edge::{EdgeDeploy, EdgeWaits, EDGE_REGION};
 use crate::deploy::inbound::AwsInbound;
 use crate::deploy::inbound_domain::AwsInboundDomain;
 use crate::deploy::interaction::{Interaction, Prompt};
@@ -28,11 +28,12 @@ use crate::deploy::parts::{
     rds_deploy, rds_env, vpc_deploy, vpc_env, Env,
 };
 use crate::deploy::s3::{delete_bucket_with_contents, BucketWriter, CreateRetry};
-use crate::deploy::secret_store::{read_managed, AwsSecretStore};
-use crate::deploy::stacks::{AwsStacks, Stacks as _};
+use crate::deploy::secret_store::{read_managed, AwsSecretStore, SecretStore};
+use crate::deploy::stacks::{AwsStacks, Stacks};
 use crate::deploy::stored_value::AwsStoredValues;
 use crate::deploy::upload::{local_files, s3_prefix, Uploader};
-use crate::stack::ops::{cfn_status, ResourceStatus, StackApi};
+use crate::stack::cloudfront as cf_stack;
+use crate::stack::ops::{cfn_status, stack_outputs, ResourceStatus, StackApi, StackDescription};
 use crate::stack::vpc::stack_name as vpc_stack_name;
 use crate::status::aws::AwsEvaluator;
 use crate::status::report::Evaluator;
@@ -645,24 +646,17 @@ pub async fn cloudfront_prune(
     Ok(())
 }
 
-// ---- cloudfront-keys / cloudfront-waf ----
+// ---- cloudfront-keys ----
 
-pub async fn edge_destroy(
-    keys: bool,
-    target: &EdgeTarget,
-    yes: bool,
-    sink: &mut dyn Sink,
-) -> Result<()> {
+pub async fn keys_destroy(target: &EdgeTarget, yes: bool, sink: &mut dyn Sink) -> Result<()> {
     let stage = &target.stage.stage;
-    let question = if keys {
-        format!(
+    confirm(
+        &format!(
             "stage '{stage}' の CloudFront signing key リソースを削除しますか？\
              (署名済み URL が無効になります)"
-        )
-    } else {
-        format!("stage '{stage}' の WAF WebACL を削除しますか？(IP 制限が解除されます)")
-    };
-    confirm(&question, yes)?;
+        ),
+        yes,
+    )?;
     let (context, _) = load_context(stage)?;
     if context.cloudfront.is_empty() {
         bail!("cloudfront is not configured for this stage");
@@ -671,23 +665,12 @@ pub async fn edge_destroy(
     let selected: Vec<&CloudFrontContext> = context
         .cloudfront
         .iter()
-        .filter(|(_, cf)| {
-            if keys {
-                cf.signing_key.as_deref().is_some_and(|k| !k.is_empty())
-            } else {
-                cf.waf.is_some()
-            }
-        })
+        .filter(|(_, cf)| cf.signing_key.as_deref().is_some_and(|k| !k.is_empty()))
         .filter(|(n, _)| name.is_none_or(|name| name == n.as_str()))
         .map(|(_, cf)| cf)
         .collect();
-    let label = if keys {
-        "cloudfront_keys"
-    } else {
-        "cloudfront_waf"
-    };
     if let (Some(name), true) = (name, selected.is_empty()) {
-        bail!("{label} '{name}' is not configured");
+        bail!("cloudfront_keys '{name}' is not configured");
     }
     let sdk = crate::aws_util::load_sdk().await;
     let (stacks, store) = (AwsStacks { sdk: &sdk }, AwsSecretStore::new(sdk.clone()));
@@ -698,14 +681,163 @@ pub async fn edge_destroy(
     };
     for cf in selected {
         sink.info(&format!("[{}]", cf.name));
-        if keys {
-            edge.keys_delete(cf, sink).await?;
-        } else {
-            edge.waf_delete(cf, sink).await?;
-        }
+        edge.keys_delete(cf, sink).await?;
     }
-    sink.success(&format!("{label} was deleted successfully."));
+    sink.success("cloudfront_keys was deleted successfully.");
     Ok(())
+}
+
+// ---- cloudfront-waf ----
+
+/// 消す WAF の stack と、紐付きを調べる CloudFront の stack
+#[derive(Debug, PartialEq, Eq)]
+struct WafTarget {
+    /// cloudfront 名
+    name: String,
+    /// us-east-1 に在る
+    waf_stack: String,
+    cloudfront_stack: String,
+    cloudfront_region: String,
+    /// pocket.toml に `[cloudfront.<name>]` が在るか (無い名前は打ち間違いかもしれない)
+    cloudfront_declared: bool,
+}
+
+/// destroy の対象。WAF を外す順は「waf 宣言を消して deploy → destroy」なので、
+/// `--name` があれば宣言に頼らず stack 名 (`<stage>-<project>-<name>-waf`) から決める。
+/// `--name` が無ければ waf 宣言のある cloudfront 全部
+fn waf_destroy_targets(context: &Context, name: Option<&str>) -> Result<Vec<WafTarget>> {
+    let Some(name) = name.filter(|n| !n.is_empty()) else {
+        return Ok(context
+            .cloudfront
+            .iter()
+            .filter(|(_, cf)| cf.waf.is_some())
+            .map(|(_, cf)| WafTarget {
+                name: cf.name.clone(),
+                waf_stack: cf_stack::waf_stack_name(cf),
+                cloudfront_stack: cf_stack::cloudfront_stack_name(cf),
+                cloudfront_region: cf.region.clone(),
+                cloudfront_declared: true,
+            })
+            .collect());
+    };
+    let general = context
+        .general
+        .as_ref()
+        .context("general context is not configured")?;
+    // `CloudFrontContext::slug` と同じ形 (宣言が無いと Context に無いので、ここで組む)
+    let slug = format!("{}-{}-{name}", context.stage, context.project_name);
+    Ok(vec![WafTarget {
+        name: name.to_string(),
+        waf_stack: format!("{slug}-waf"),
+        cloudfront_stack: format!("{slug}-cloudfront"),
+        cloudfront_region: general.region.clone(),
+        cloudfront_declared: context.cloudfront.get(name).is_some(),
+    }])
+}
+
+/// WebACL が CloudFront に紐付いたままなら止める (紐付いたままの WebACL は消せない)。
+/// CloudFront の stack の deploy 済み template が、WAF stack の output の ARN を
+/// `WebACLId` に持つかで見る
+async fn ensure_waf_detached(
+    stacks: &impl Stacks,
+    target: &WafTarget,
+    waf: Option<&StackDescription>,
+    stage: &str,
+) -> Result<()> {
+    // output の無い stack は作成が完了していない (CloudFront の template に入る ARN は
+    // 完成した stack の output からしか来ない) ので、紐付きは無い
+    let Some(arn) = stack_outputs(waf)
+        .and_then(|outputs| outputs.get("WebACLArn").cloned())
+        .filter(|arn| !arn.is_empty())
+    else {
+        return Ok(());
+    };
+    let (region, stack) = (&target.cloudfront_region, &target.cloudfront_stack);
+    let name = &target.name;
+    let cloudfront = stacks.describe(region, stack).await?;
+    match cfn_status(cloudfront.as_ref())? {
+        ResourceStatus::NoExist => return Ok(()),
+        // 更新の途中は、template と実際の紐付きが一致しない
+        ResourceStatus::Progress => bail!(
+            "CloudFront '{name}' の stack ({stack}) が更新中です。\
+             完了を待ってから再実行してください"
+        ),
+        _ => {}
+    }
+    let template = stacks.template(region, stack).await?;
+    if template.is_some_and(|body| body.contains(&arn)) {
+        bail!(
+            "WebACL が CloudFront '{name}' に紐付いたままです。先に pocket.toml の \
+             [cloudfront.{name}.waf] を消して `pocket deploy --stage {stage}` し、\
+             その後でこのコマンドを再実行してください"
+        );
+    }
+    Ok(())
+}
+
+/// 全対象を調べてから消す (1 件でも止める条件に当たれば、どの対象も消さない)
+async fn waf_destroy_run<K: Stacks, S: SecretStore>(
+    edge: &EdgeDeploy<'_, K, S>,
+    targets: &[WafTarget],
+    prompt: &dyn Prompt,
+    stage: &str,
+    sink: &mut dyn Sink,
+) -> Result<()> {
+    if targets.is_empty() {
+        sink.info(
+            "waf 宣言のある cloudfront はありません。宣言を消した後に残った WAF stack は \
+             --name <cloudfront 名> で指定してください",
+        );
+        return Ok(());
+    }
+    let mut existing = Vec::new();
+    for target in targets {
+        let waf = edge.stacks.describe(EDGE_REGION, &target.waf_stack).await?;
+        if cfn_status(waf.as_ref())? == ResourceStatus::NoExist {
+            if !target.cloudfront_declared {
+                sink.warning(&format!(
+                    "cloudfront '{}' は pocket.toml に宣言されていません \
+                     (stack 名 {} で探しました)",
+                    target.name, target.waf_stack
+                ));
+            }
+            sink.info(&format!(
+                "WAF stack '{}' ({EDGE_REGION}) はありません (already deleted)",
+                target.waf_stack
+            ));
+            continue;
+        }
+        ensure_waf_detached(edge.stacks, target, waf.as_ref(), stage).await?;
+        existing.push(target);
+    }
+    if existing.is_empty() {
+        return Ok(());
+    }
+    let question = format!("stage '{stage}' の WAF WebACL を削除しますか？(IP 制限が解除されます)");
+    if !prompt.confirm(&question, false)? {
+        bail!("Aborted!");
+    }
+    for target in existing {
+        sink.info(&format!("[{}]", target.name));
+        edge.waf_delete(&target.waf_stack, sink).await?;
+    }
+    sink.success("cloudfront_waf was deleted successfully.");
+    Ok(())
+}
+
+pub async fn waf_destroy(target: &EdgeTarget, yes: bool, sink: &mut dyn Sink) -> Result<()> {
+    let stage = &target.stage.stage;
+    let (context, _) = load_context(stage)?;
+    let targets = waf_destroy_targets(&context, target.name.as_deref())?;
+    let sdk = crate::aws_util::load_sdk().await;
+    let (stacks, store) = (AwsStacks { sdk: &sdk }, AwsSecretStore::new(sdk.clone()));
+    let edge = EdgeDeploy {
+        stacks: &stacks,
+        store: &store,
+        waits: EdgeWaits::default(),
+    };
+    let prompt = Interaction { assume_yes: yes };
+    waf_destroy_run(&edge, &targets, &prompt, stage, sink).await
 }
 
 // ---- inbound ----
@@ -751,7 +883,244 @@ pub async fn inbound_destroy(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
+    use crate::deploy::interaction::testing::FakePrompt;
+    use crate::deploy::stacks::fake::FakeStacks;
+    use crate::deploy::testing::FakeStore;
+    use crate::stack::ops::WaitOptions;
+    use crate::stack::testing::vector_context;
+    use crate::status::sink::Recorded;
+
+    /// web / admin の両方に waf 宣言がある (stage = dev、project = cf)
+    const VECTOR: &str = "toml_vectors/cloudfront_full.dev";
+    const ARN: &str = "arn:aws:wafv2:us-east-1:123456789012:global/webacl/dev-cf-web/abc";
+
+    fn run<T>(future: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("runtime")
+            .block_on(future)
+    }
+
+    fn edge<'a>(
+        stacks: &'a FakeStacks,
+        store: &'a FakeStore,
+    ) -> EdgeDeploy<'a, FakeStacks, FakeStore> {
+        let wait = WaitOptions {
+            attempts: 3,
+            interval: Duration::ZERO,
+            timeout_secs: 0,
+        };
+        EdgeDeploy {
+            stacks,
+            store,
+            waits: EdgeWaits {
+                acm: wait,
+                waf: wait,
+                keys: wait,
+                delete: wait,
+            },
+        }
+    }
+
+    /// waf 宣言に頼らずに組んだ対象 (`--name` を渡したときの形)
+    fn named(name: &str) -> WafTarget {
+        let targets = waf_destroy_targets(&vector_context(VECTOR), Some(name)).expect("targets");
+        targets.into_iter().next().expect("1 件")
+    }
+
+    /// WAF stack (output に ARN) と CloudFront の stack を置く
+    fn deployed(stacks: &FakeStacks, target: &WafTarget, cloudfront_status: &str, body: &str) {
+        stacks.put(
+            &target.waf_stack,
+            FakeStacks::description("CREATE_COMPLETE", "x", &[("WebACLArn", ARN)]),
+        );
+        stacks.put(
+            &target.cloudfront_stack,
+            FakeStacks::description(cloudfront_status, "x", &[]),
+        );
+        stacks
+            .templates
+            .borrow_mut()
+            .insert(target.cloudfront_stack.clone(), body.to_string());
+    }
+
+    fn destroy(
+        stacks: &FakeStacks,
+        targets: &[WafTarget],
+        prompt: &FakePrompt,
+    ) -> (Result<()>, String) {
+        let store = FakeStore::default();
+        let mut sink = Recorded::default();
+        let result = run(waf_destroy_run(
+            &edge(stacks, &store),
+            targets,
+            prompt,
+            "dev",
+            &mut sink,
+        ));
+        let output: Vec<&str> = sink.0.iter().map(|record| record.2.as_str()).collect();
+        (result, output.join("\n"))
+    }
+
+    #[test]
+    fn test_waf_destroy_targets_resolve_without_declaration() {
+        let mut context = vector_context(VECTOR);
+        // 宣言があるとき: `--name` から組んだ名前が、宣言から作る名前と一致する
+        let cf = context.cloudfront.get("web").expect("web").clone();
+        let declared = WafTarget {
+            name: "web".to_string(),
+            waf_stack: cf_stack::waf_stack_name(&cf),
+            cloudfront_stack: cf_stack::cloudfront_stack_name(&cf),
+            cloudfront_region: cf.region.clone(),
+            cloudfront_declared: true,
+        };
+        assert_eq!(declared.waf_stack, "dev-cf-web-waf");
+        assert_eq!(
+            waf_destroy_targets(&context, Some("web")).expect("web"),
+            [declared]
+        );
+        // `--name` なしは waf 宣言のあるものだけ
+        let names = |context: &Context| -> Vec<String> {
+            let targets = waf_destroy_targets(context, None).expect("all");
+            targets.into_iter().map(|target| target.name).collect()
+        };
+        assert_eq!(names(&context), ["web", "admin"]);
+        // waf 宣言を消した後 (cloudfront 宣言は残る)
+        for (_, cf) in context.cloudfront.0.iter_mut() {
+            cf.waf = None;
+        }
+        assert!(names(&context).is_empty());
+        let web = waf_destroy_targets(&context, Some("web")).expect("web");
+        assert_eq!(web[0].waf_stack, "dev-cf-web-waf");
+        assert_eq!(web[0].cloudfront_stack, "dev-cf-web-cloudfront");
+        assert!(web[0].cloudfront_declared);
+        // cloudfront 宣言ごと消した後 (空文字の `--name` は無し扱い)
+        context.cloudfront.0.clear();
+        let gone = waf_destroy_targets(&context, Some("web")).expect("gone");
+        assert_eq!(gone[0].waf_stack, "dev-cf-web-waf");
+        assert_eq!(gone[0].cloudfront_region, cf.region);
+        assert!(!gone[0].cloudfront_declared);
+        assert!(waf_destroy_targets(&context, Some(""))
+            .expect("empty")
+            .is_empty());
+    }
+
+    #[test]
+    fn test_waf_destroy_deletes_detached_stack() {
+        let (stacks, target) = (FakeStacks::default(), named("web"));
+        // waf 宣言を消して deploy した後の template (WebACLId の行が無い)
+        deployed(
+            &stacks,
+            &target,
+            "UPDATE_COMPLETE",
+            "DistributionConfig: {}",
+        );
+        let prompt = FakePrompt::answering(true);
+        let (result, output) = destroy(&stacks, &[target], &prompt);
+        result.expect("destroy");
+        assert_eq!(stacks.writes(), ["delete us-east-1 dev-cf-web-waf"]);
+        assert_eq!(prompt.asked.borrow().len(), 1, "事前チェックの後に確認する");
+        assert!(output.contains("deleted successfully"), "{output}");
+        // CloudFront の stack が無い・WAF stack に output が無い (作成が未完了) ときも消す
+        let (stacks, target) = (FakeStacks::default(), named("web"));
+        stacks.put(
+            &target.waf_stack,
+            FakeStacks::description("ROLLBACK_COMPLETE", "x", &[]),
+        );
+        let (result, _) = destroy(&stacks, &[target], &FakePrompt::yes());
+        result.expect("destroy");
+        assert_eq!(stacks.writes(), ["delete us-east-1 dev-cf-web-waf"]);
+    }
+
+    #[test]
+    fn test_waf_destroy_aborts_when_declined() {
+        let (stacks, target) = (FakeStacks::default(), named("web"));
+        deployed(
+            &stacks,
+            &target,
+            "UPDATE_COMPLETE",
+            "DistributionConfig: {}",
+        );
+        let (result, _) = destroy(&stacks, &[target], &FakePrompt::answering(false));
+        assert_eq!(result.expect_err("中止").to_string(), "Aborted!");
+        assert!(stacks.writes().is_empty());
+    }
+
+    #[test]
+    fn test_waf_destroy_stops_while_attached() {
+        let attached = format!("DistributionConfig:\n  WebACLId: \"{ARN}\"\n");
+        let (stacks, target) = (FakeStacks::default(), named("web"));
+        deployed(&stacks, &target, "UPDATE_COMPLETE", &attached);
+        let prompt = FakePrompt::answering(true);
+        let (result, _) = destroy(&stacks, &[target], &prompt);
+        let error = result.expect_err("紐付き中").to_string();
+        assert!(error.contains("[cloudfront.web.waf]"), "{error}");
+        assert!(error.contains("pocket deploy --stage dev"), "{error}");
+        assert!(stacks.writes().is_empty());
+        assert!(prompt.asked.borrow().is_empty(), "止めるときは聞かない");
+        // 2 件のうち後ろの 1 件だけが紐付き中でも、どれも消さない
+        let (stacks, web, admin) = (FakeStacks::default(), named("web"), named("admin"));
+        deployed(&stacks, &admin, "UPDATE_COMPLETE", "DistributionConfig: {}");
+        deployed(&stacks, &web, "UPDATE_COMPLETE", &attached);
+        let (result, _) = destroy(&stacks, &[admin, web], &FakePrompt::yes());
+        let error = result.expect_err("紐付き中").to_string();
+        assert!(error.contains("CloudFront 'web'"), "{error}");
+        assert!(stacks.writes().is_empty());
+    }
+
+    #[test]
+    fn test_waf_destroy_stops_while_cloudfront_is_updating() {
+        let (stacks, target) = (FakeStacks::default(), named("web"));
+        // 宣言を消した deploy の途中 (template は新しいが、紐付きは外れていないかもしれない)
+        deployed(
+            &stacks,
+            &target,
+            "UPDATE_IN_PROGRESS",
+            "DistributionConfig: {}",
+        );
+        let (result, _) = destroy(&stacks, &[target], &FakePrompt::yes());
+        let error = result.expect_err("更新中").to_string();
+        assert!(error.contains("更新中"), "{error}");
+        assert!(stacks.writes().is_empty());
+    }
+
+    #[test]
+    fn test_waf_destroy_succeeds_when_stack_is_missing() {
+        let stacks = FakeStacks::default();
+        let prompt = FakePrompt::answering(true);
+        let (result, output) = destroy(&stacks, &[named("web")], &prompt);
+        result.expect("already deleted");
+        assert!(
+            output
+                .contains("WAF stack 'dev-cf-web-waf' (us-east-1) はありません (already deleted)"),
+            "{output}"
+        );
+        assert!(!output.contains("宣言されていません"), "{output}");
+        assert_eq!(stacks.calls(), ["describe us-east-1 dev-cf-web-waf"]);
+        assert!(prompt.asked.borrow().is_empty());
+        // 宣言に無い名前は、探した stack 名を出す (打ち間違いに気づけるように)
+        let (result, output) = destroy(&stacks, &[named("wbe")], &prompt);
+        result.expect("already deleted");
+        assert!(
+            output.contains("cloudfront 'wbe' は pocket.toml に宣言されていません"),
+            "{output}"
+        );
+        assert!(output.contains("dev-cf-wbe-waf"), "{output}");
+        assert!(stacks.writes().is_empty());
+    }
+
+    #[test]
+    fn test_waf_destroy_without_targets_is_noop() {
+        let stacks = FakeStacks::default();
+        let (result, output) = destroy(&stacks, &[], &FakePrompt::yes());
+        result.expect("0 件");
+        assert!(output.contains("--name"), "{output}");
+        assert!(stacks.calls().is_empty());
+    }
 
     fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         pairs

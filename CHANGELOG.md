@@ -32,6 +32,12 @@
 - `pocket resource rds destroy` が、RDS 用の backup plan / selection も削除するようになりました
   （recovery point・vault・サービスロールは残ります。cluster が既に無いときも、残っている plan を削除します）。
 - `pocket destroy` が、VPC 内の container が無い宣言でも `[rds]` の VPC を削除対象に含めるようになりました。
+- `pocket resource cloudfront-waf destroy --name <cf name>` が、`pocket.toml` に waf 宣言が無くても
+  stack 名から対象を決めて削除できるようになりました。WAF を外す手順は「`[cloudfront.<name>.waf]` を消して
+  deploy → このコマンド」になり、`aws cloudformation delete-stack` を手で実行する必要はありません
+  （設定ガイドの「WAF を外す」）。WebACL が CloudFront に紐付いたまま（宣言を残したまま）のとき・
+  CloudFront の stack が更新中のときは、案内を出して何も消さずに止まります。stack が既に無ければ
+  `already deleted` と表示して正常終了します。確認の質問は、これらの検査の後に出るようになりました。
 
 ### Fixed
 - `pocket resource inbound … redrive` が、DLQ に message が残っているのに「0件」と報告して終わることがある問題を

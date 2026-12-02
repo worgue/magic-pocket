@@ -245,6 +245,9 @@ pocket destroy --stage=dev
 `pocket.toml` の宣言を消しても、既存リソースは削除されません。deploy / destroy は
 現在の宣言を対象にするため、宣言を先に消すと削除対象にも載らなくなり、課金が続きます。
 リソースを撤去するときは **宣言を残して削除を完了し、その後で宣言を外します**。
+CloudFront の WAF だけは順序が逆で、`[cloudfront.<name>.waf]` を消して deploy した後に
+`pocket resource cloudfront-waf destroy --name <cf name>` で stack を削除します
+（[設定ガイドの「WAF を外す」](configuration.md#waf_1)）。
 宣言を先に外してしまったリソースのうち、container の stack・RDS cluster・backup plan は
 `pocket status` と deploy の最後が検知して警告します（自動では削除しません。対処は下の
 「status / deploy が残りを警告したとき」）。VPC などは検知しないので、外す前にこの手順に従ってください。
@@ -1084,9 +1087,17 @@ pocket resource cloudfront-waf status --stage=dev
 # CloudFormation YAMLを表示
 pocket resource cloudfront-waf yaml --stage=dev
 
-# WAFリソースの削除
+# WAFリソースの削除（waf 宣言が残っている cloudfront の全部）
 pocket resource cloudfront-waf destroy --stage=dev
+
+# cloudfront 名を指定して削除（pocket.toml の waf 宣言を消した後でも使える）
+pocket resource cloudfront-waf destroy --stage=dev --name=web
 ```
+
+WAF を外すときは、先に `[cloudfront.<name>.waf]` を消して deploy し、その後で `--name` を付けて
+`destroy` を実行します（[設定ガイドの「WAF を外す」](configuration.md#waf_1) 参照）。WebACL が
+CloudFront に紐付いたままのときは、案内を出して何も消さずに止まります。stack が既に無ければ
+`already deleted` と表示して正常終了します。
 
 ### vpc
 

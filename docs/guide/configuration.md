@@ -1965,21 +1965,29 @@ ratelimit-1: 1000 req / 300 秒, path=(全リクエスト), action=block
 #### WAF を外す
 
 `[cloudfront.<name>.waf]` block を消して deploy すると CloudFront から WebACL が
-外れますが、**WAF の stack 自体は残ります**。現状の `pocket resource cloudfront-waf
-destroy` は pocket.toml に waf 宣言が残っていないと `cloudfront_waf '<name>' is not
-configured` で使えないため、外す手順は次の順になります。
+外れますが、**WAF の stack 自体は残ります**。外す手順は次の順になります
+（他のリソースの撤去は「宣言を残して削除 → 宣言を外す」ですが、WAF は逆です。
+WebACL が CloudFront に紐付いたままだと WAF の stack を削除できないためです）。
 
 1. `[cloudfront.<name>.waf]` block を消して `pocket deploy` する（CloudFront の
-   `WebACLId` が空になる。WebACL が紐付いたままだと WAF の stack は削除できない）
-2. 残った stack `<stage>-pocket-<project>-<cf name>-waf` を **us-east-1** で削除する
+   `WebACLId` が空になる）
+2. 残った WAF の stack を削除する
 
     ```bash
-    aws cloudformation delete-stack --region us-east-1 \
-      --stack-name <stage>-pocket-<project>-<cf name>-waf
+    pocket resource cloudfront-waf destroy --stage <stage> --name <cf name>
     ```
 
-宣言を消した後でも `pocket resource cloudfront-waf destroy --name <cf name>` で
-削除できるようにする改善は予定しています。
+`--name` を付けると、pocket.toml に waf 宣言が無くても、stack 名
+（`<stage>-<project>-<cf name>-waf`、**us-east-1**）から対象を決めて削除します。
+
+- 手順 1 を飛ばして（宣言を残したまま、または宣言を消した deploy の前に）実行すると、
+  WebACL が CloudFront に紐付いたままなので、「先に宣言を消して deploy」と案内して
+  何も消さずに止まります。CloudFront の stack が更新中のときも止まるので、deploy の完了を
+  待って再実行してください。
+- stack が既に無ければ、`already deleted` と表示して正常終了します。pocket.toml に無い
+  cloudfront 名を渡したときは、探した stack 名を表示します（名前の打ち間違いの確認用）。
+- `--name` を省くと、waf 宣言が残っている cloudfront だけが対象になります。宣言を消した後の
+  stack は対象に入らないので、`--name` で指定してください。
 
 ### origin verify (enable_origin_verify)
 

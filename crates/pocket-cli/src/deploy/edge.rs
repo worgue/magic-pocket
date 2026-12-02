@@ -250,9 +250,11 @@ impl<K: Stacks, S: SecretStore> EdgeDeploy<'_, K, S> {
             .await
     }
 
-    pub async fn waf_delete(&self, cf: &CloudFrontContext, sink: &mut dyn Sink) -> Result<()> {
+    /// WAF の stack を名前で消す (pocket.toml の waf 宣言を消した後でも消せるように、
+    /// `CloudFrontContext` ではなく stack 名で受ける)
+    pub async fn waf_delete(&self, stack_name: &str, sink: &mut dyn Sink) -> Result<()> {
         sink.log("WAF スタックを削除中...");
-        self.delete_stack(EDGE_REGION, &cf_stack::waf_stack_name(cf), "cloudfront_waf")
+        self.delete_stack(EDGE_REGION, stack_name, "cloudfront_waf")
             .await
     }
 
@@ -479,7 +481,7 @@ mod tests {
             let _ = region;
         }
         run(edge.acm_delete(cf, &mut sink)).expect("acm");
-        run(edge.waf_delete(cf, &mut sink)).expect("waf");
+        run(edge.waf_delete(&cf_stack::waf_stack_name(cf), &mut sink)).expect("waf");
         run(edge.keys_delete(cf, &mut sink)).expect("keys");
         assert_eq!(
             stacks.writes(),

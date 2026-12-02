@@ -13,6 +13,8 @@ use crate::stack::StackTemplate;
 pub trait Stacks {
     async fn describe(&self, region: &str, name: &str) -> Result<Option<StackDescription>>;
     async fn resources(&self, region: &str, name: &str) -> Result<Vec<StackResource>>;
+    /// deploy 済みの template の本文。stack が無ければ `None`
+    async fn template(&self, region: &str, name: &str) -> Result<Option<String>>;
     async fn create(&self, stack: &StackTemplate) -> Result<()>;
     async fn update(&self, stack: &StackTemplate) -> Result<()>;
     async fn delete(&self, region: &str, name: &str) -> Result<()>;
@@ -61,6 +63,10 @@ impl Stacks for AwsStacks<'_> {
         CfnClient::new(self.sdk, region).resources(name).await
     }
 
+    async fn template(&self, region: &str, name: &str) -> Result<Option<String>> {
+        CfnClient::new(self.sdk, region).template(name).await
+    }
+
     async fn create(&self, stack: &StackTemplate) -> Result<()> {
         CfnClient::new(self.sdk, &stack.region).create(stack).await
     }
@@ -96,6 +102,8 @@ pub mod fake {
         pub delete_failures: std::cell::Cell<u32>,
         /// `resources` が返す stack の resource
         pub resources: RefCell<Vec<StackResource>>,
+        /// `template` が返す deploy 済みの template (stack 名 → 本文)
+        pub templates: RefCell<BTreeMap<String, String>>,
         pub calls: RefCell<Vec<String>>,
     }
 
@@ -135,11 +143,15 @@ pub mod fake {
             self.calls.borrow().clone()
         }
 
-        /// 読み取り (describe / resources) を除いた呼び出し
+        /// 読み取り (describe / resources / template) を除いた呼び出し
         pub fn writes(&self) -> Vec<String> {
             self.calls()
                 .into_iter()
-                .filter(|call| !call.starts_with("describe ") && !call.starts_with("resources "))
+                .filter(|call| {
+                    !["describe ", "resources ", "template "]
+                        .iter()
+                        .any(|read| call.starts_with(read))
+                })
                 .collect()
         }
 
@@ -179,6 +191,13 @@ pub mod fake {
                 .borrow_mut()
                 .push(format!("resources {region} {name}"));
             Ok(self.resources.borrow().clone())
+        }
+
+        async fn template(&self, region: &str, name: &str) -> Result<Option<String>> {
+            self.calls
+                .borrow_mut()
+                .push(format!("template {region} {name}"));
+            Ok(self.templates.borrow().get(name).cloned())
         }
 
         async fn create(&self, stack: &StackTemplate) -> Result<()> {

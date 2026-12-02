@@ -623,7 +623,7 @@ impl DestroyOps for AwsDestroy {
                     let waf = cf_stack::waf_stack_name(cf);
                     if cf.waf.is_some() && self.stack_exists(EDGE_REGION, &waf).await? {
                         sink.log(&format!("Destroying CloudFront WAF '{name}'..."));
-                        edge.waf_delete(cf, sink).await?;
+                        edge.waf_delete(&waf, sink).await?;
                         sink.success(&format!("CloudFront WAF '{name}' was destroyed."));
                     }
                 }
