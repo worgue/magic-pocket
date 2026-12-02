@@ -4,7 +4,6 @@
 //! 通す)。利用者向けのコマンドではない (順序の保証・確認・後始末をしない)。
 
 use anyhow::{Context as _, Result};
-use aws_config::SdkConfig;
 use clap::Subcommand;
 use std::collections::BTreeMap;
 
@@ -32,7 +31,8 @@ use super::stacks::AwsStacks;
 use super::stored_value::AwsStoredValues;
 use super::upload::Uploader;
 use super::vpc::{AwsVpcNetwork, VpcDeploy, VpcWaits};
-use crate::aws_util::regional_config;
+use crate::aws_util::Sdk;
+use crate::cli_env::CliEnv;
 use crate::context::load_context;
 use crate::image_build::runner::SystemRunner;
 use crate::stack::ops::{wait_status, CfnClient, ResourceStatus, StackApi, WaitOptions};
@@ -278,53 +278,57 @@ pub enum DeployPart {
     },
 }
 
-pub async fn run(part: DeployPart) -> Result<()> {
-    let sdk = crate::aws_util::load_sdk().await;
+pub async fn run(cli: &CliEnv, part: DeployPart) -> Result<()> {
+    let sdk = cli.sdk().await.clone();
     let mut sink = Terminal::new();
     match part {
         DeployPart::Secrets { stage } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let store = AwsSecretStore::new(sdk.clone());
             let mediator = Mediator {
                 ctx: &ctx,
                 store: &store,
             };
             mediator
-                .ensure_pocket_managed_secrets(&mut sink, || Ok(load_context(&stage)?.0))
+                .ensure_pocket_managed_secrets(&mut sink, || Ok(load_context(cli, &stage)?.0))
                 .await?;
             Ok(())
         }
-        DeployPart::Roles { stage, delete } => roles_part(&sdk, &stage, delete).await,
+        DeployPart::Roles { stage, delete } => roles_part(cli, &sdk, &stage, delete).await,
         DeployPart::ContainerInit {
             stage,
             container,
             promote,
         } => {
-            let (ctx, toml_dir) = load_context(&stage)?;
+            let (ctx, toml_dir) = load_context(cli, &stage)?;
             let mut c = find(&ctx, &container)?.clone();
             c.promote_commit_hash = promote;
-            let env = Env::new(&sdk, &ctx, &toml_dir).await?;
+            let env = Env::new(cli, &sdk, &ctx, &toml_dir).await?;
             let aws = env.aws();
             env.deploy(&aws).deploy_init(&c).await
         }
         DeployPart::ContainerCreate { stage, container } => {
-            let (ctx, toml_dir) = load_context(&stage)?;
-            let env = Env::new(&sdk, &ctx, &toml_dir).await?;
+            let (ctx, toml_dir) = load_context(cli, &stage)?;
+            let env = Env::new(cli, &sdk, &ctx, &toml_dir).await?;
             let aws = env.aws();
             env.deploy(&aws)
-                .create(&ctx, &container, &mut sink, || Ok(load_context(&stage)?.0))
+                .create(&ctx, &container, &mut sink, || {
+                    Ok(load_context(cli, &stage)?.0)
+                })
                 .await
         }
         DeployPart::ContainerUpdate { stage, container } => {
-            let (ctx, toml_dir) = load_context(&stage)?;
-            let env = Env::new(&sdk, &ctx, &toml_dir).await?;
+            let (ctx, toml_dir) = load_context(cli, &stage)?;
+            let env = Env::new(cli, &sdk, &ctx, &toml_dir).await?;
             let aws = env.aws();
             env.deploy(&aws)
-                .update(&ctx, &container, &mut sink, || Ok(load_context(&stage)?.0))
+                .update(&ctx, &container, &mut sink, || {
+                    Ok(load_context(cli, &stage)?.0)
+                })
                 .await
         }
         DeployPart::ContainerDelete { stage, container } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let c = find(&ctx, &container)?;
             let name = crate::stack::container::stack_name(c);
             let cfn = CfnClient::new(&sdk, &c.region);
@@ -339,7 +343,7 @@ pub async fn run(part: DeployPart) -> Result<()> {
                 )
                 .await?;
             }
-            let ecr = aws_sdk_ecr::Client::new(&crate::aws_util::regional_config(&sdk, &c.region));
+            let ecr = sdk.client::<aws_sdk_ecr::Client>(&c.region);
             if super::ecr::delete_repository(&ecr, &c.ecr_name).await? {
                 println!("{}: deleted", c.ecr_name);
             }
@@ -349,8 +353,8 @@ pub async fn run(part: DeployPart) -> Result<()> {
             Ok(())
         }
         DeployPart::ContainerTemplate { stage, container } => {
-            let (ctx, toml_dir) = load_context(&stage)?;
-            let env = Env::new(&sdk, &ctx, &toml_dir).await?;
+            let (ctx, toml_dir) = load_context(cli, &stage)?;
+            let env = Env::new(cli, &sdk, &ctx, &toml_dir).await?;
             let stack = env
                 .aws()
                 .container_template(&ctx, find(&ctx, &container)?)
@@ -359,12 +363,12 @@ pub async fn run(part: DeployPart) -> Result<()> {
             Ok(())
         }
         DeployPart::S3 { stage } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let s3 = ctx
                 .s3
                 .as_ref()
                 .context("s3 がこの stage に設定されていません。")?;
-            let client = aws_sdk_s3::Client::new(&regional_config(&sdk, &s3.region));
+            let client = sdk.client::<aws_sdk_s3::Client>(&s3.region);
             let writer = BucketWriter {
                 client: &client,
                 s3,
@@ -378,12 +382,12 @@ pub async fn run(part: DeployPart) -> Result<()> {
             }
         }
         DeployPart::S3Delete { stage } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let s3 = ctx
                 .s3
                 .as_ref()
                 .context("s3 がこの stage に設定されていません。")?;
-            let client = aws_sdk_s3::Client::new(&regional_config(&sdk, &s3.region));
+            let client = sdk.client::<aws_sdk_s3::Client>(&s3.region);
             let deleted = super::s3::delete_bucket_with_contents(&client, &s3.bucket_name).await?;
             println!(
                 "{}: {}",
@@ -393,7 +397,7 @@ pub async fn run(part: DeployPart) -> Result<()> {
             Ok(())
         }
         DeployPart::CloudfrontTemplate { stage, cloudfront } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let (stacks, aws, store) = cloudfront_env(&sdk);
             let stack = cloudfront_deploy(&stacks, &aws, &store)
                 .template(&ctx, &cloudfront, &mut sink)
@@ -402,14 +406,14 @@ pub async fn run(part: DeployPart) -> Result<()> {
             Ok(())
         }
         DeployPart::CloudfrontPost { stage, cloudfront } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let (stacks, aws, store) = cloudfront_env(&sdk);
             cloudfront_deploy(&stacks, &aws, &store)
                 .ensure_post_deploy_state(&ctx, &cloudfront, &mut sink)
                 .await
         }
         DeployPart::CloudfrontDelete { stage, cloudfront } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let (stacks, aws, store) = cloudfront_env(&sdk);
             let cf = find_cloudfront(&ctx, &cloudfront)?;
             cloudfront_deploy(&stacks, &aws, &store)
@@ -421,13 +425,13 @@ pub async fn run(part: DeployPart) -> Result<()> {
             cloudfront,
             skip_build,
         } => {
-            let (ctx, toml_dir) = load_context(&stage)?;
+            let (ctx, toml_dir) = load_context(cli, &stage)?;
             let cf = find_cloudfront(&ctx, &cloudfront)?;
             let (stacks, aws, store) = cloudfront_env(&sdk);
             let distribution_id = cloudfront_deploy(&stacks, &aws, &store)
                 .distribution_id(cf)
                 .await?;
-            let client = aws_sdk_s3::Client::new(&regional_config(&sdk, &cf.s3_region));
+            let client = sdk.client::<aws_sdk_s3::Client>(&cf.s3_region);
             let uploader = Uploader {
                 sdk: &sdk,
                 client: &client,
@@ -440,9 +444,9 @@ pub async fn run(part: DeployPart) -> Result<()> {
                 .await
         }
         DeployPart::ManagedAssets { stage, cloudfront } => {
-            let (ctx, toml_dir) = load_context(&stage)?;
+            let (ctx, toml_dir) = load_context(cli, &stage)?;
             let cf = find_cloudfront(&ctx, &cloudfront)?;
-            let client = aws_sdk_s3::Client::new(&regional_config(&sdk, &cf.s3_region));
+            let client = sdk.client::<aws_sdk_s3::Client>(&cf.s3_region);
             let uploader = Uploader {
                 sdk: &sdk,
                 client: &client,
@@ -452,7 +456,7 @@ pub async fn run(part: DeployPart) -> Result<()> {
             uploader.upload_managed_assets(&mut sink).await
         }
         DeployPart::VpcInit { stage } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let (stacks, efs, network) = vpc_env(&sdk);
             let deploy = vpc_deploy(&stacks, &efs, &network);
             for vpc in managed_vpcs(&ctx) {
@@ -461,7 +465,7 @@ pub async fn run(part: DeployPart) -> Result<()> {
             Ok(())
         }
         DeployPart::VpcCreate { stage } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let (stacks, efs, network) = vpc_env(&sdk);
             let deploy = vpc_deploy(&stacks, &efs, &network);
             for vpc in managed_vpcs(&ctx) {
@@ -470,7 +474,7 @@ pub async fn run(part: DeployPart) -> Result<()> {
             Ok(())
         }
         DeployPart::VpcUpdate { stage } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let (stacks, efs, network) = vpc_env(&sdk);
             let deploy = vpc_deploy(&stacks, &efs, &network);
             for vpc in managed_vpcs(&ctx) {
@@ -479,7 +483,7 @@ pub async fn run(part: DeployPart) -> Result<()> {
             Ok(())
         }
         DeployPart::VpcDelete { stage } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let (stacks, efs, network) = vpc_env(&sdk);
             let deploy = vpc_deploy(&stacks, &efs, &network);
             for vpc in managed_vpcs(&ctx) {
@@ -488,13 +492,13 @@ pub async fn run(part: DeployPart) -> Result<()> {
             Ok(())
         }
         DeployPart::RdsInit { stage } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let rds = rds_context(&ctx)?;
             let (aws, stacks, values) = rds_env(&sdk, &rds.region);
             rds_deploy(&aws, &stacks, &values).deploy_init(rds).await
         }
         DeployPart::RdsCreate { stage } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let rds = rds_context(&ctx)?;
             super::rds::ensure_creatable(&ctx)?;
             let (aws, stacks, values) = rds_env(&sdk, &rds.region);
@@ -503,7 +507,7 @@ pub async fn run(part: DeployPart) -> Result<()> {
                 .await
         }
         DeployPart::RdsUpdate { stage } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let rds = rds_context(&ctx)?;
             let (aws, stacks, values) = rds_env(&sdk, &rds.region);
             rds_deploy(&aws, &stacks, &values)
@@ -511,7 +515,7 @@ pub async fn run(part: DeployPart) -> Result<()> {
                 .await
         }
         DeployPart::RdsDelete { stage } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let rds = rds_context(&ctx)?;
             let (aws, stacks, values) = rds_env(&sdk, &rds.region);
             rds_deploy(&aws, &stacks, &values)
@@ -519,33 +523,33 @@ pub async fn run(part: DeployPart) -> Result<()> {
                 .await
         }
         DeployPart::DsqlInit { stage } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             super::dsql::deploy_init(dsql_context(&ctx)?, &mut sink);
             Ok(())
         }
         DeployPart::DsqlCreate { stage } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let (api, values) = (AwsDsql { sdk: &sdk }, AwsStoredValues { sdk: &sdk });
             dsql_deploy(&api, &values)
                 .create(dsql_context(&ctx)?, &mut sink)
                 .await
         }
         DeployPart::DsqlPost { stage } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let (api, values) = (AwsDsql { sdk: &sdk }, AwsStoredValues { sdk: &sdk });
             dsql_deploy(&api, &values)
                 .ensure_post_deploy_state(dsql_context(&ctx)?, &mut sink)
                 .await
         }
         DeployPart::DsqlDelete { stage } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let (api, values) = (AwsDsql { sdk: &sdk }, AwsStoredValues { sdk: &sdk });
             dsql_deploy(&api, &values)
                 .delete(dsql_context(&ctx)?, &mut sink)
                 .await
         }
         DeployPart::BackupPost { stage } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let backup = backup_context(&ctx)?;
             let targets = backup_targets(&sdk, &ctx).await?;
             let api = AwsBackup {
@@ -557,7 +561,7 @@ pub async fn run(part: DeployPart) -> Result<()> {
                 .await
         }
         DeployPart::BackupDelete { stage } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let backup = backup_context(&ctx)?;
             let api = AwsBackup {
                 sdk: &sdk,
@@ -566,7 +570,7 @@ pub async fn run(part: DeployPart) -> Result<()> {
             BackupDeploy { api: &api }.delete(backup, &mut sink).await
         }
         DeployPart::InboundPrepare { stage } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let (stacks, aws) = (AwsStacks { sdk: &sdk }, AwsInbound { sdk: &sdk });
             let deploy = inbound_deploy(&stacks, &aws);
             for inlet in ctx.inbound.values() {
@@ -575,7 +579,7 @@ pub async fn run(part: DeployPart) -> Result<()> {
             Ok(())
         }
         DeployPart::InboundCreate { stage } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let (stacks, aws) = (AwsStacks { sdk: &sdk }, AwsInbound { sdk: &sdk });
             let deploy = inbound_deploy(&stacks, &aws);
             for inlet in ctx.inbound.values() {
@@ -584,7 +588,7 @@ pub async fn run(part: DeployPart) -> Result<()> {
             Ok(())
         }
         DeployPart::InboundUpdate { stage } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let (stacks, aws) = (AwsStacks { sdk: &sdk }, AwsInbound { sdk: &sdk });
             let deploy = inbound_deploy(&stacks, &aws);
             for inlet in ctx.inbound.values() {
@@ -593,7 +597,7 @@ pub async fn run(part: DeployPart) -> Result<()> {
             Ok(())
         }
         DeployPart::InboundPost { stage } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let (stacks, aws) = (AwsStacks { sdk: &sdk }, AwsInbound { sdk: &sdk });
             let deploy = inbound_deploy(&stacks, &aws);
             for inlet in ctx.inbound.values() {
@@ -602,7 +606,7 @@ pub async fn run(part: DeployPart) -> Result<()> {
             Ok(())
         }
         DeployPart::InboundDelete { stage, name } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let inlet = ctx
                 .inbound
                 .get(&name)
@@ -611,12 +615,12 @@ pub async fn run(part: DeployPart) -> Result<()> {
             inbound_deploy(&stacks, &aws).delete(inlet).await
         }
         DeployPart::InboundCheckRemoved { stage, state } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let saved = saved_resources(&state, "inbound")?;
             super::inbound::check_removed_inbound(&ctx, &saved, &AwsStacks { sdk: &sdk }).await
         }
         DeployPart::InboundDomainPrepare { stage } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let (stacks, aws) = (AwsStacks { sdk: &sdk }, AwsInboundDomain { sdk: &sdk });
             let deploy = inbound_domain_deploy(&stacks, &aws);
             for domain in ctx.inbound_domain.values() {
@@ -625,7 +629,7 @@ pub async fn run(part: DeployPart) -> Result<()> {
             Ok(())
         }
         DeployPart::InboundDomainCreate { stage } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let (stacks, aws) = (AwsStacks { sdk: &sdk }, AwsInboundDomain { sdk: &sdk });
             let deploy = inbound_domain_deploy(&stacks, &aws);
             for domain in ctx.inbound_domain.values() {
@@ -634,7 +638,7 @@ pub async fn run(part: DeployPart) -> Result<()> {
             Ok(())
         }
         DeployPart::InboundDomainUpdate { stage } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let (stacks, aws) = (AwsStacks { sdk: &sdk }, AwsInboundDomain { sdk: &sdk });
             let deploy = inbound_domain_deploy(&stacks, &aws);
             for domain in ctx.inbound_domain.values() {
@@ -643,14 +647,14 @@ pub async fn run(part: DeployPart) -> Result<()> {
             Ok(())
         }
         DeployPart::InboundDomainConfirm { stage } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let (stacks, aws) = (AwsStacks { sdk: &sdk }, AwsInboundDomain { sdk: &sdk });
             inbound_domain_deploy(&stacks, &aws)
                 .confirm(&ctx, &mut sink)
                 .await
         }
         DeployPart::InboundDomainDelete { stage } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let (stacks, aws) = (AwsStacks { sdk: &sdk }, AwsInboundDomain { sdk: &sdk });
             let deploy = inbound_domain_deploy(&stacks, &aws);
             for domain in ctx.inbound_domain.values() {
@@ -659,7 +663,7 @@ pub async fn run(part: DeployPart) -> Result<()> {
             Ok(())
         }
         DeployPart::InboundDomainCleanup { stage, state } => {
-            let (ctx, _) = load_context(&stage)?;
+            let (ctx, _) = load_context(cli, &stage)?;
             let saved = saved_resources(&state, "inbound_domain")?;
             let stacks = AwsStacks { sdk: &sdk };
             cleanup_unused_inbound_domains(&ctx, &saved, &stacks, &mut sink).await
@@ -712,7 +716,7 @@ pub(crate) fn managed_vpcs(ctx: &Context) -> Vec<&VpcContext> {
     vpcs
 }
 
-pub(crate) fn vpc_env(sdk: &SdkConfig) -> (AwsStacks<'_>, AwsEfs<'_>, AwsVpcNetwork<'_>) {
+pub(crate) fn vpc_env(sdk: &Sdk) -> (AwsStacks<'_>, AwsEfs<'_>, AwsVpcNetwork<'_>) {
     (AwsStacks { sdk }, AwsEfs { sdk }, AwsVpcNetwork { sdk })
 }
 
@@ -736,7 +740,7 @@ pub(crate) fn rds_context(ctx: &Context) -> Result<&RdsContext> {
 }
 
 pub(crate) fn rds_env<'a>(
-    sdk: &'a SdkConfig,
+    sdk: &'a Sdk,
     region: &'a str,
 ) -> (AwsRds<'a>, AwsStacks<'a>, AwsStoredValues<'a>) {
     (
@@ -784,10 +788,7 @@ pub(crate) fn backup_context(ctx: &Context) -> Result<&BackupContext> {
 
 /// backup の対象 (service → cluster の ARN)。cluster が未作成の service と、
 /// pocket が管理しない RDS (managed = false) は入れない
-pub(crate) async fn backup_targets(
-    sdk: &SdkConfig,
-    ctx: &Context,
-) -> Result<BTreeMap<String, String>> {
+pub(crate) async fn backup_targets(sdk: &Sdk, ctx: &Context) -> Result<BTreeMap<String, String>> {
     let mut targets = BTreeMap::new();
     if let Some(dsql) = ctx.dsql.as_ref() {
         let found = super::dsql::find_cluster(sdk, &dsql.region, &dsql.tag_name).await?;
@@ -808,9 +809,7 @@ pub(crate) async fn backup_targets(
     Ok(targets)
 }
 
-pub(crate) fn cloudfront_env(
-    sdk: &SdkConfig,
-) -> (AwsStacks<'_>, AwsCloudFront<'_>, AwsSecretStore) {
+pub(crate) fn cloudfront_env(sdk: &Sdk) -> (AwsStacks<'_>, AwsCloudFront<'_>, AwsSecretStore) {
     (
         AwsStacks { sdk },
         AwsCloudFront { sdk },
@@ -839,7 +838,8 @@ pub(crate) fn find<'c>(ctx: &'c Context, container: &str) -> Result<&'c Containe
 
 /// AWS に繋いだ [`ContainerDeploy`] の材料
 pub(crate) struct Env<'a> {
-    sdk: &'a SdkConfig,
+    cli: &'a CliEnv,
+    sdk: &'a Sdk,
     context_dir: std::path::PathBuf,
     account_id: String,
     state_bucket: String,
@@ -850,7 +850,8 @@ pub(crate) struct Env<'a> {
 
 impl<'a> Env<'a> {
     pub(crate) async fn new(
-        sdk: &'a SdkConfig,
+        cli: &'a CliEnv,
+        sdk: &'a Sdk,
         ctx: &Context,
         toml_dir: &std::path::Path,
     ) -> Result<Self> {
@@ -859,6 +860,7 @@ impl<'a> Env<'a> {
             .as_ref()
             .context("general context is not configured")?;
         Ok(Self {
+            cli,
             sdk,
             context_dir: std::fs::canonicalize(toml_dir)
                 .with_context(|| format!("{} を解決できません", toml_dir.display()))?,
@@ -873,6 +875,7 @@ impl<'a> Env<'a> {
     pub(crate) fn aws(&self) -> AwsContainer<'_> {
         AwsContainer {
             build: BuildEnv {
+                cli: self.cli,
                 sdk: self.sdk,
                 context_dir: &self.context_dir,
                 account_id: &self.account_id,
@@ -899,15 +902,17 @@ impl<'a> Env<'a> {
 /// API で作る role の service
 const API_ROLE_SERVICES: &[&str] = &["codebuild.amazonaws.com", "backup.amazonaws.com"];
 
-pub(crate) async fn roles_part(sdk: &SdkConfig, stage: &str, delete: bool) -> Result<()> {
-    let (ctx, _) = load_context(stage)?;
+pub(crate) async fn roles_part(cli: &CliEnv, sdk: &Sdk, stage: &str, delete: bool) -> Result<()> {
+    let (ctx, _) = load_context(cli, stage)?;
     let general = ctx
         .general
         .as_ref()
         .context("general context is not configured")?;
     let account_id = crate::image_build::check_aws_credentials(sdk).await?;
-    let boundary = std::env::var("CODEBUILD_PERMISSIONS_BOUNDARY").ok();
-    let iam = aws_sdk_iam::Client::new(&crate::aws_util::regional_config(sdk, &general.region));
+    let boundary = cli
+        .var("CODEBUILD_PERMISSIONS_BOUNDARY")
+        .map(str::to_string);
+    let iam = sdk.client::<aws_sdk_iam::Client>(&general.region);
     for spec in roles::stage_role_specs(&ctx, &account_id, boundary.as_deref())? {
         if !API_ROLE_SERVICES.contains(&spec.service.as_str()) {
             continue;

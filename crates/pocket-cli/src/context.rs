@@ -5,54 +5,73 @@
 //! 実装する。AWS の client は必要になったときだけ作る (hosted zone も managed secret も
 //! 引かない設定なら AWS の認証情報は要らない)。
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
 
 use anyhow::Result;
-use aws_config::SdkConfig;
-use magic_pocket_rs::config::find_toml_path;
 use magic_pocket_settings::context::{Context, ContextInputs, ExternalInputs, HostedZone};
 use magic_pocket_settings::{mask_secret_values, pyjson, Settings};
 use tokio::runtime::Handle;
 
-pub async fn print_context(stage: &str) -> Result<()> {
-    let (context, _toml_dir) = load_context(stage)?;
+use crate::aws_util::Sdk;
+use crate::cli_env::CliEnv;
+
+pub async fn print_context(cli: &CliEnv, stage: &str) -> Result<()> {
+    let (context, _toml_dir) = load_context(cli, stage)?;
     let masked = mask_secret_values(&context.to_json());
     println!("{}", pyjson::dumps_indent2(&masked));
     Ok(())
+}
+
+/// `cli.cwd` から上へ辿って pocket.toml を探す (runtime lib の `find_toml_path` と同じ探し方。
+/// 起点がプロセスの cwd ではなく `cli.cwd`)
+pub fn find_toml_path(cli: &CliEnv) -> Result<PathBuf> {
+    let mut dir = cli.cwd.as_path();
+    loop {
+        let candidate = dir.join("pocket.toml");
+        if candidate.exists() {
+            return Ok(candidate);
+        }
+        match dir.parent() {
+            Some(parent) => dir = parent,
+            None => return Err(magic_pocket_rs::error::PocketError::TomlNotFound.into()),
+        }
+    }
 }
 
 /// pocket.toml を探して stage の Context を作る (Python の `Context.from_toml`)。
 ///
 /// 読み込み中の advisory と構築中の log / warning は stderr に出す。戻り値の 2 つ目は
 /// pocket.toml のディレクトリ (相対パスの基準)。tokio の multi-thread runtime 上で呼ぶ
-pub fn load_context(stage: &str) -> Result<(Context, PathBuf)> {
-    load(stage, true)
+pub fn load_context(cli: &CliEnv, stage: &str) -> Result<(Context, PathBuf)> {
+    load(cli, stage, true)
 }
 
 /// [`load_context`] と同じだが、AWS に何も書かない (削除予約中の managed secret を
 /// 復元せず、無いものとして扱う)。`status` 用
-pub fn load_context_read_only(stage: &str) -> Result<(Context, PathBuf)> {
-    load(stage, false)
+pub fn load_context_read_only(cli: &CliEnv, stage: &str) -> Result<(Context, PathBuf)> {
+    load(cli, stage, false)
 }
 
-fn load(stage: &str, restore_secrets: bool) -> Result<(Context, PathBuf)> {
-    let toml_path = find_toml_path()?;
+fn load(cli: &CliEnv, stage: &str, restore_secrets: bool) -> Result<(Context, PathBuf)> {
+    let toml_path = find_toml_path(cli)?;
     let (settings, advisories) = Settings::load(&toml_path, stage)?;
     for advisory in advisories {
         eprintln!("{}", advisory.message);
     }
-    let env: BTreeMap<String, String> = std::env::vars().collect();
     // managed_assets 等の相対パスは pocket.toml のディレクトリ基準
     let base_dir = toml_path
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_default();
-    let external = AwsExternal::new(Handle::current(), base_dir.clone(), restore_secrets);
+    let external = AwsExternal {
+        handle: Handle::current(),
+        cli,
+        base_dir: base_dir.clone(),
+        restore_secrets,
+    };
     let inputs = ContextInputs {
-        env: &env,
+        env: cli.vars(),
         external: &external,
     };
     // 外部入力の trait は同期 API なので、AWS 呼び出しは block_in_place で待つ
@@ -65,34 +84,25 @@ fn load(stage: &str, restore_secrets: bool) -> Result<(Context, PathBuf)> {
     Ok((context, base_dir))
 }
 
-struct AwsExternal {
+struct AwsExternal<'a> {
     handle: Handle,
-    config: OnceLock<SdkConfig>,
+    cli: &'a CliEnv,
     /// pocket.toml のディレクトリ (dir_files の相対パスの基準)
     base_dir: PathBuf,
     /// 削除予約中の managed secret を復元してから読むか
     restore_secrets: bool,
 }
 
-impl AwsExternal {
-    fn new(handle: Handle, base_dir: PathBuf, restore_secrets: bool) -> Self {
-        Self {
-            handle,
-            config: OnceLock::new(),
-            base_dir,
-            restore_secrets,
-        }
-    }
-
-    fn config(&self) -> &SdkConfig {
-        self.config
-            .get_or_init(|| self.handle.block_on(crate::aws_util::load_sdk()))
+impl AwsExternal<'_> {
+    /// AWS の設定は、必要になったときに読む
+    fn sdk(&self) -> &Sdk {
+        self.handle.block_on(self.cli.sdk())
     }
 }
 
-impl ExternalInputs for AwsExternal {
+impl ExternalInputs for AwsExternal<'_> {
     fn hosted_zones(&self) -> Result<Vec<HostedZone>, String> {
-        let client = aws_sdk_route53::Client::new(self.config());
+        let client: aws_sdk_route53::Client = self.sdk().default_client();
         let res = self
             .handle
             .block_on(client.list_hosted_zones().send())
@@ -115,12 +125,7 @@ impl ExternalInputs for AwsExternal {
     /// Python の `SecretsManager._pocket_secrets_response` と同じく、削除予定
     /// (InvalidRequest) の secret は restore してから読む (read only のときは無い扱い)
     fn managed_secret_arn(&self, pocket_key: &str, region: &str) -> Result<Option<String>, String> {
-        let config = self
-            .config()
-            .to_builder()
-            .region(aws_config::Region::new(region.to_string()))
-            .build();
-        let client = aws_sdk_secretsmanager::Client::new(&config);
+        let client: aws_sdk_secretsmanager::Client = self.sdk().client(region);
         let first = self
             .handle
             .block_on(client.get_secret_value().secret_id(pocket_key).send());
@@ -156,6 +161,7 @@ impl ExternalInputs for AwsExternal {
     fn git_short_hash(&self) -> Option<String> {
         let out = Command::new("git")
             .args(["rev-parse", "--short", "HEAD"])
+            .current_dir(&self.cli.cwd)
             .output()
             .ok()?;
         if !out.status.success() {

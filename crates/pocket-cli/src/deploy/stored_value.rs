@@ -4,10 +4,9 @@
 //! RDS の static な認証情報と、DSQL の endpoint の公開が使う。
 
 use anyhow::Result;
-use aws_config::SdkConfig;
 use magic_pocket_settings::model::StoreType;
 
-use crate::aws_util::{has_code, regional_config, sdk_error};
+use crate::aws_util::{has_code, sdk_error, Sdk};
 
 const NOT_FOUND: &[&str] = &["ParameterNotFound", "ResourceNotFoundException"];
 
@@ -34,16 +33,16 @@ pub trait StoredValues {
 }
 
 pub struct AwsStoredValues<'a> {
-    pub sdk: &'a SdkConfig,
+    pub sdk: &'a Sdk,
 }
 
 impl AwsStoredValues<'_> {
     fn ssm(&self, region: &str) -> aws_sdk_ssm::Client {
-        aws_sdk_ssm::Client::new(&regional_config(self.sdk, region))
+        self.sdk.client::<aws_sdk_ssm::Client>(region)
     }
 
     fn sm(&self, region: &str) -> aws_sdk_secretsmanager::Client {
-        aws_sdk_secretsmanager::Client::new(&regional_config(self.sdk, region))
+        self.sdk.client::<aws_sdk_secretsmanager::Client>(region)
     }
 }
 

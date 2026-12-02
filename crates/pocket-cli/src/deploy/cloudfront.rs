@@ -6,7 +6,6 @@
 //! AWS の呼び出しは [`Stacks`] / [`CloudFrontAws`] / [`SecretStore`] の裏に置く。
 
 use anyhow::{anyhow, Context as _, Result};
-use aws_config::SdkConfig;
 use magic_pocket_settings::context::{CloudFrontContext, Context};
 use magic_pocket_settings::pyjson;
 use serde_json::{json, Value as Json};
@@ -16,7 +15,7 @@ use super::s3;
 use super::secret_store::SecretStore;
 use super::stacks::{self, Stacks};
 use super::template_secrets;
-use crate::aws_util::{has_code, regional_config, sdk_error};
+use crate::aws_util::{has_code, sdk_error, Sdk};
 use crate::stack::cloudfront::{self as cf_stack, CloudFrontInputs};
 use crate::stack::ops::{
     cfn_status, stack_outputs, stack_status, template_synced, ResourceStatus, WaitOptions,
@@ -509,22 +508,25 @@ pub fn warn_contents(cf: &CloudFrontContext, sink: &mut dyn Sink) {
 
 /// AWS に対する [`CloudFrontAws`]
 pub struct AwsCloudFront<'a> {
-    pub sdk: &'a SdkConfig,
+    pub sdk: &'a Sdk,
 }
 
 impl AwsCloudFront<'_> {
     fn s3(&self, region: &str) -> aws_sdk_s3::Client {
-        aws_sdk_s3::Client::new(&regional_config(self.sdk, region))
+        self.sdk.client::<aws_sdk_s3::Client>(region)
     }
 
     fn kvs(&self, region: &str) -> aws_sdk_cloudfrontkeyvaluestore::Client {
-        aws_sdk_cloudfrontkeyvaluestore::Client::new(&regional_config(self.sdk, region))
+        self.sdk
+            .client::<aws_sdk_cloudfrontkeyvaluestore::Client>(region)
     }
 }
 
 impl CloudFrontAws for AwsCloudFront<'_> {
     async fn account_id(&self) -> Result<String> {
-        let identity = aws_sdk_sts::Client::new(self.sdk)
+        let identity = self
+            .sdk
+            .default_client::<aws_sdk_sts::Client>()
             .get_caller_identity()
             .send()
             .await

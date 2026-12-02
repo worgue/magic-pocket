@@ -13,7 +13,8 @@ use magic_pocket_settings::context::{CloudFrontContext, Context, RouteContext};
 
 use super::container::{fresh_secrets, lambda_env, target_handlers};
 use super::{resolve_container, ContainerTarget, EdgeTarget, VpcTarget};
-use crate::aws_util::{regional_config, sdk_error};
+use crate::aws_util::sdk_error;
+use crate::cli_env::CliEnv;
 use crate::context::{load_context, load_context_read_only};
 use crate::deploy::backup::{AwsBackup, BackupDeploy};
 use crate::deploy::dsql::AwsDsql;
@@ -52,7 +53,7 @@ fn confirm(text: &str, yes: bool) -> Result<()> {
 
 /// VPC の状態 (stack の状態と template の同期)
 async fn vpc_status(
-    sdk: &aws_config::SdkConfig,
+    sdk: &crate::aws_util::Sdk,
     vpc: &magic_pocket_settings::context::VpcContext,
 ) -> Result<ResourceStatus> {
     let description = crate::stack::ops::CfnClient::new(sdk, &vpc.region)
@@ -66,13 +67,13 @@ async fn vpc_status(
     crate::stack::ops::stack_status(description.as_ref(), &template)
 }
 
-pub async fn vpc_create(target: &VpcTarget, sink: &mut dyn Sink) -> Result<()> {
-    let vpc = super::vpc::vpc_context(target)?;
+pub async fn vpc_create(cli: &CliEnv, target: &VpcTarget, sink: &mut dyn Sink) -> Result<()> {
+    let vpc = super::vpc::vpc_context(cli, target)?;
     if !vpc.manage {
         sink.danger("外部 VPC は他で管理されています。");
         return Ok(());
     }
-    let sdk = crate::aws_util::load_sdk().await;
+    let sdk = cli.sdk().await.clone();
     if vpc_status(&sdk, &vpc).await? != ResourceStatus::NoExist {
         sink.warning("AWS vpc is already created.");
         return Ok(());
@@ -83,13 +84,13 @@ pub async fn vpc_create(target: &VpcTarget, sink: &mut dyn Sink) -> Result<()> {
     Ok(())
 }
 
-pub async fn vpc_update(target: &VpcTarget, sink: &mut dyn Sink) -> Result<()> {
-    let vpc = super::vpc::vpc_context(target)?;
+pub async fn vpc_update(cli: &CliEnv, target: &VpcTarget, sink: &mut dyn Sink) -> Result<()> {
+    let vpc = super::vpc::vpc_context(cli, target)?;
     if !vpc.manage {
         sink.danger("外部 VPC は他で管理されています。");
         return Ok(());
     }
-    let sdk = crate::aws_util::load_sdk().await;
+    let sdk = cli.sdk().await.clone();
     match vpc_status(&sdk, &vpc).await? {
         ResourceStatus::NoExist => sink.warning("vpc has not created yet."),
         ResourceStatus::Failed => sink.danger("vpc has failed. Please check console."),
@@ -102,13 +103,13 @@ pub async fn vpc_update(target: &VpcTarget, sink: &mut dyn Sink) -> Result<()> {
     Ok(())
 }
 
-pub async fn vpc_destroy(target: &VpcTarget, sink: &mut dyn Sink) -> Result<()> {
-    let vpc = super::vpc::vpc_context(target)?;
+pub async fn vpc_destroy(cli: &CliEnv, target: &VpcTarget, sink: &mut dyn Sink) -> Result<()> {
+    let vpc = super::vpc::vpc_context(cli, target)?;
     if !vpc.manage {
         sink.danger("外部 VPC は他で管理されています。");
         return Ok(());
     }
-    let sdk = crate::aws_util::load_sdk().await;
+    let sdk = cli.sdk().await.clone();
     let description = crate::stack::ops::CfnClient::new(&sdk, &vpc.region)
         .describe(&vpc_stack_name(&vpc))
         .await?;
@@ -148,18 +149,19 @@ pub async fn vpc_destroy(target: &VpcTarget, sink: &mut dyn Sink) -> Result<()> 
 // ---- container ----
 
 fn container<'c>(
+    cli: &CliEnv,
     context: &'c Context,
     target: &ContainerTarget,
 ) -> Result<&'c magic_pocket_settings::context::ContainerContext> {
     if context.container.is_empty() {
         bail!("container is not configured for this stage");
     }
-    resolve_container(context, target.container.as_deref())
+    resolve_container(cli, context, target.container.as_deref())
 }
 
 async fn container_status(
     context: &Context,
-    sdk: &aws_config::SdkConfig,
+    sdk: &crate::aws_util::Sdk,
     c: &magic_pocket_settings::context::ContainerContext,
     sink: &mut dyn Sink,
 ) -> Result<ResourceStatus> {
@@ -168,38 +170,46 @@ async fn container_status(
         .await
 }
 
-pub async fn container_create(target: &ContainerTarget, sink: &mut dyn Sink) -> Result<()> {
+pub async fn container_create(
+    cli: &CliEnv,
+    target: &ContainerTarget,
+    sink: &mut dyn Sink,
+) -> Result<()> {
     let stage = &target.stage.stage;
-    let sdk = crate::aws_util::load_sdk().await;
-    let (context, toml_dir) = load_context(stage)?;
-    let c = container(&context, target)?;
+    let sdk = cli.sdk().await.clone();
+    let (context, toml_dir) = load_context(cli, stage)?;
+    let c = container(cli, &context, target)?;
     if container_status(&context, &sdk, c, sink).await? != ResourceStatus::NoExist {
         sink.warning("AWS lambda container is already created.");
         return Ok(());
     }
-    let env = Env::new(&sdk, &context, &toml_dir).await?;
+    let env = Env::new(cli, &sdk, &context, &toml_dir).await?;
     let aws = env.aws();
     env.deploy(&aws)
-        .create(&context, &c.name, sink, || Ok(load_context(stage)?.0))
+        .create(&context, &c.name, sink, || Ok(load_context(cli, stage)?.0))
         .await?;
     sink.success("Created: lambda");
     Ok(())
 }
 
-pub async fn container_update(target: &ContainerTarget, sink: &mut dyn Sink) -> Result<()> {
+pub async fn container_update(
+    cli: &CliEnv,
+    target: &ContainerTarget,
+    sink: &mut dyn Sink,
+) -> Result<()> {
     let stage = &target.stage.stage;
-    let sdk = crate::aws_util::load_sdk().await;
-    let (context, toml_dir) = load_context(stage)?;
-    let c = container(&context, target)?;
+    let sdk = cli.sdk().await.clone();
+    let (context, toml_dir) = load_context(cli, stage)?;
+    let c = container(cli, &context, target)?;
     match container_status(&context, &sdk, c, sink).await? {
         ResourceStatus::NoExist => sink.warning("AWS lambda has not created yet."),
         ResourceStatus::Failed => sink.danger("AWS lambda has failed. Please check console."),
         ResourceStatus::Progress => sink.warning("AWS lambda is updating. Please wait."),
         _ => {
-            let env = Env::new(&sdk, &context, &toml_dir).await?;
+            let env = Env::new(cli, &sdk, &context, &toml_dir).await?;
             let aws = env.aws();
             env.deploy(&aws)
-                .update(&context, &c.name, sink, || Ok(load_context(stage)?.0))
+                .update(&context, &c.name, sink, || Ok(load_context(cli, stage)?.0))
                 .await?;
         }
     }
@@ -218,23 +228,24 @@ fn reloaded_env(
 }
 
 pub async fn reload_env(
+    cli: &CliEnv,
     target: &ContainerTarget,
     handler: Option<&str>,
     sink: &mut dyn Sink,
 ) -> Result<()> {
     let stage = &target.stage.stage;
-    let (context, _) = load_context(stage)?;
+    let (context, _) = load_context(cli, stage)?;
     if context.container.is_empty() {
         bail!("[container.<name>] が設定されていません");
     }
-    let c = resolve_container(&context, target.container.as_deref())?;
-    let fresh = fresh_secrets(stage, &c.name).await?;
+    let c = resolve_container(cli, &context, target.container.as_deref())?;
+    let fresh = fresh_secrets(cli, stage, &c.name).await?;
     if fresh.is_empty() {
         sink.warning("secrets が宣言されていません。何もしません。");
         return Ok(());
     }
-    let sdk = crate::aws_util::load_sdk().await;
-    let client = aws_sdk_lambda::Client::new(&regional_config(&sdk, &c.region));
+    let sdk = cli.sdk().await.clone();
+    let client = sdk.client::<aws_sdk_lambda::Client>(&c.region);
     let lambda = AwsLambda::new(&sdk, &c.region);
     for name in target_handlers(c, handler)? {
         let function_name = &c.handlers.get(&name).expect("handler").function_name;
@@ -275,13 +286,13 @@ fn secrets_views(
     views
 }
 
-pub async fn create_pocket_managed(stage: &str, sink: &mut dyn Sink) -> Result<()> {
-    let (context, _) = load_context(stage)?;
+pub async fn create_pocket_managed(cli: &CliEnv, stage: &str, sink: &mut dyn Sink) -> Result<()> {
+    let (context, _) = load_context(cli, stage)?;
     if secrets_views(&context).is_empty() {
         sink.warning("secrets is not configured for this stage");
         return Ok(());
     }
-    let sdk = crate::aws_util::load_sdk().await;
+    let sdk = cli.sdk().await.clone();
     let store = AwsSecretStore::new(sdk);
     Mediator {
         ctx: &context,
@@ -291,14 +302,14 @@ pub async fn create_pocket_managed(stage: &str, sink: &mut dyn Sink) -> Result<(
     .await
 }
 
-pub async fn delete_pocket_managed(stage: &str, sink: &mut dyn Sink) -> Result<()> {
-    let (context, _) = load_context(stage)?;
+pub async fn delete_pocket_managed(cli: &CliEnv, stage: &str, sink: &mut dyn Sink) -> Result<()> {
+    let (context, _) = load_context(cli, stage)?;
     let views = secrets_views(&context);
     if views.is_empty() {
         sink.warning("secrets is not configured");
         return Ok(());
     }
-    let sdk = crate::aws_util::load_sdk().await;
+    let sdk = cli.sdk().await.clone();
     let mut existing = Vec::new();
     for (label, sc) in &views {
         if sc.managed.is_empty() {
@@ -330,13 +341,13 @@ pub async fn delete_pocket_managed(stage: &str, sink: &mut dyn Sink) -> Result<(
 
 // ---- s3 ----
 
-pub async fn s3_create(stage: &str, sink: &mut dyn Sink) -> Result<()> {
-    let (context, _) = load_context(stage)?;
+pub async fn s3_create(cli: &CliEnv, stage: &str, sink: &mut dyn Sink) -> Result<()> {
+    let (context, _) = load_context(cli, stage)?;
     let Some(s3) = context.s3.as_ref() else {
         bail!("s3 is not configured for this stage");
     };
-    let sdk = crate::aws_util::load_sdk().await;
-    let client = aws_sdk_s3::Client::new(&regional_config(&sdk, &s3.region));
+    let sdk = cli.sdk().await.clone();
+    let client = sdk.client::<aws_sdk_s3::Client>(&s3.region);
     let writer = BucketWriter {
         client: &client,
         s3,
@@ -356,13 +367,13 @@ pub async fn s3_create(stage: &str, sink: &mut dyn Sink) -> Result<()> {
     Ok(())
 }
 
-pub async fn s3_destroy(stage: &str, sink: &mut dyn Sink) -> Result<()> {
-    let (context, _) = load_context(stage)?;
+pub async fn s3_destroy(cli: &CliEnv, stage: &str, sink: &mut dyn Sink) -> Result<()> {
+    let (context, _) = load_context(cli, stage)?;
     let Some(s3) = context.s3.as_ref() else {
         bail!("s3 is not configured for this stage");
     };
-    let sdk = crate::aws_util::load_sdk().await;
-    let client = aws_sdk_s3::Client::new(&regional_config(&sdk, &s3.region));
+    let sdk = cli.sdk().await.clone();
+    let client = sdk.client::<aws_sdk_s3::Client>(&s3.region);
     if !crate::deploy::s3::bucket_exists(&client, &s3.bucket_name).await? {
         sink.warning("No S3 bucket found.");
         return Ok(());
@@ -379,12 +390,12 @@ pub async fn s3_destroy(stage: &str, sink: &mut dyn Sink) -> Result<()> {
 
 // ---- rds / dsql ----
 
-pub async fn rds_destroy(stage: &str, sink: &mut dyn Sink) -> Result<()> {
-    let (context, _) = load_context(stage)?;
+pub async fn rds_destroy(cli: &CliEnv, stage: &str, sink: &mut dyn Sink) -> Result<()> {
+    let (context, _) = load_context(cli, stage)?;
     let Some(rds) = context.rds.as_ref() else {
         bail!("rds is not configured for this stage");
     };
-    let sdk = crate::aws_util::load_sdk().await;
+    let sdk = cli.sdk().await.clone();
     let status = AwsEvaluator::new(&context, sdk.clone())
         .status(&Resource::Rds(rds), sink)
         .await?;
@@ -422,12 +433,12 @@ pub async fn rds_destroy(stage: &str, sink: &mut dyn Sink) -> Result<()> {
     Ok(())
 }
 
-pub async fn dsql_destroy(stage: &str, sink: &mut dyn Sink) -> Result<()> {
-    let (context, _) = load_context(stage)?;
+pub async fn dsql_destroy(cli: &CliEnv, stage: &str, sink: &mut dyn Sink) -> Result<()> {
+    let (context, _) = load_context(cli, stage)?;
     let Some(dsql) = context.dsql.as_ref() else {
         bail!("dsql is not configured for this stage");
     };
-    let sdk = crate::aws_util::load_sdk().await;
+    let sdk = cli.sdk().await.clone();
     let status = AwsEvaluator::new(&context, sdk.clone())
         .status(&Resource::Dsql(dsql), sink)
         .await?;
@@ -459,9 +470,13 @@ fn cloudfronts<'c>(context: &'c Context, name: Option<&str>) -> Result<Vec<&'c C
     }
 }
 
-pub async fn cloudfront_create(target: &EdgeTarget, sink: &mut dyn Sink) -> Result<()> {
-    let (context, _) = load_context(&target.stage.stage)?;
-    let sdk = crate::aws_util::load_sdk().await;
+pub async fn cloudfront_create(
+    cli: &CliEnv,
+    target: &EdgeTarget,
+    sink: &mut dyn Sink,
+) -> Result<()> {
+    let (context, _) = load_context(cli, &target.stage.stage)?;
+    let sdk = cli.sdk().await.clone();
     let (stacks, aws, store) = cloudfront_env(&sdk);
     let deploy = cloudfront_deploy(&stacks, &aws, &store);
     for cf in cloudfronts(&context, target.name.as_deref())? {
@@ -472,9 +487,13 @@ pub async fn cloudfront_create(target: &EdgeTarget, sink: &mut dyn Sink) -> Resu
     Ok(())
 }
 
-pub async fn cloudfront_update(target: &EdgeTarget, sink: &mut dyn Sink) -> Result<()> {
-    let (context, _) = load_context(&target.stage.stage)?;
-    let sdk = crate::aws_util::load_sdk().await;
+pub async fn cloudfront_update(
+    cli: &CliEnv,
+    target: &EdgeTarget,
+    sink: &mut dyn Sink,
+) -> Result<()> {
+    let (context, _) = load_context(cli, &target.stage.stage)?;
+    let sdk = cli.sdk().await.clone();
     let (stacks, aws, store) = cloudfront_env(&sdk);
     let deploy = cloudfront_deploy(&stacks, &aws, &store);
     for cf in cloudfronts(&context, target.name.as_deref())? {
@@ -495,15 +514,20 @@ pub async fn cloudfront_update(target: &EdgeTarget, sink: &mut dyn Sink) -> Resu
     Ok(())
 }
 
-pub async fn cloudfront_destroy(target: &EdgeTarget, yes: bool, sink: &mut dyn Sink) -> Result<()> {
+pub async fn cloudfront_destroy(
+    cli: &CliEnv,
+    target: &EdgeTarget,
+    yes: bool,
+    sink: &mut dyn Sink,
+) -> Result<()> {
     let stage = &target.stage.stage;
     // Python 版と同じく、対象を確かめる前に聞く
     confirm(
         &format!("stage '{stage}' の CloudFront distribution を削除しますか？"),
         yes,
     )?;
-    let (context, _) = load_context(stage)?;
-    let sdk = crate::aws_util::load_sdk().await;
+    let (context, _) = load_context(cli, stage)?;
+    let sdk = cli.sdk().await.clone();
     let (stacks, aws, store) = cloudfront_env(&sdk);
     let deploy = cloudfront_deploy(&stacks, &aws, &store);
     for cf in cloudfronts(&context, target.name.as_deref())? {
@@ -515,12 +539,13 @@ pub async fn cloudfront_destroy(target: &EdgeTarget, yes: bool, sink: &mut dyn S
 }
 
 pub async fn cloudfront_upload(
+    cli: &CliEnv,
     target: &EdgeTarget,
     skip_build: bool,
     sink: &mut dyn Sink,
 ) -> Result<()> {
-    let (context, toml_dir) = load_context(&target.stage.stage)?;
-    let sdk = crate::aws_util::load_sdk().await;
+    let (context, toml_dir) = load_context(cli, &target.stage.stage)?;
+    let sdk = cli.sdk().await.clone();
     let (stacks, aws, store) = cloudfront_env(&sdk);
     let deploy = cloudfront_deploy(&stacks, &aws, &store);
     for cf in cloudfronts(&context, target.name.as_deref())? {
@@ -533,7 +558,7 @@ pub async fn cloudfront_upload(
         }
         sink.info(&format!("[{}] アップロード開始", cf.name));
         let distribution_id = deploy.distribution_id(cf).await?;
-        let client = aws_sdk_s3::Client::new(&regional_config(&sdk, &cf.s3_region));
+        let client = sdk.client::<aws_sdk_s3::Client>(&cf.s3_region);
         let uploader = Uploader {
             sdk: &sdk,
             client: &client,
@@ -580,17 +605,18 @@ async fn list_keys(client: &aws_sdk_s3::Client, bucket: &str, prefix: &str) -> R
 }
 
 pub async fn cloudfront_prune(
+    cli: &CliEnv,
     target: &EdgeTarget,
     path_pattern: Option<&str>,
     dry_run: bool,
     yes: bool,
     sink: &mut dyn Sink,
 ) -> Result<()> {
-    let (context, toml_dir) = load_context(&target.stage.stage)?;
+    let (context, toml_dir) = load_context(cli, &target.stage.stage)?;
     let mut targets: Vec<(&CloudFrontContext, aws_sdk_s3::Client, Vec<String>)> = Vec::new();
     let mut matched = false;
     for cf in cloudfronts(&context, target.name.as_deref())? {
-        let client = crate::s3_client(&cf.s3_region).await;
+        let client = cli.static_s3(&cf.s3_region).await;
         for route in &cf.uploadable_routes {
             if path_pattern.is_some_and(|p| p != route.path_pattern) {
                 continue;
@@ -648,7 +674,12 @@ pub async fn cloudfront_prune(
 
 // ---- cloudfront-keys ----
 
-pub async fn keys_destroy(target: &EdgeTarget, yes: bool, sink: &mut dyn Sink) -> Result<()> {
+pub async fn keys_destroy(
+    cli: &CliEnv,
+    target: &EdgeTarget,
+    yes: bool,
+    sink: &mut dyn Sink,
+) -> Result<()> {
     let stage = &target.stage.stage;
     confirm(
         &format!(
@@ -657,7 +688,7 @@ pub async fn keys_destroy(target: &EdgeTarget, yes: bool, sink: &mut dyn Sink) -
         ),
         yes,
     )?;
-    let (context, _) = load_context(stage)?;
+    let (context, _) = load_context(cli, stage)?;
     if context.cloudfront.is_empty() {
         bail!("cloudfront is not configured for this stage");
     }
@@ -672,7 +703,7 @@ pub async fn keys_destroy(target: &EdgeTarget, yes: bool, sink: &mut dyn Sink) -
     if let (Some(name), true) = (name, selected.is_empty()) {
         bail!("cloudfront_keys '{name}' is not configured");
     }
-    let sdk = crate::aws_util::load_sdk().await;
+    let sdk = cli.sdk().await.clone();
     let (stacks, store) = (AwsStacks { sdk: &sdk }, AwsSecretStore::new(sdk.clone()));
     let edge = EdgeDeploy {
         stacks: &stacks,
@@ -825,13 +856,18 @@ async fn waf_destroy_run<K: Stacks, S: SecretStore>(
     Ok(())
 }
 
-pub async fn waf_destroy(target: &EdgeTarget, yes: bool, sink: &mut dyn Sink) -> Result<()> {
+pub async fn waf_destroy(
+    cli: &CliEnv,
+    target: &EdgeTarget,
+    yes: bool,
+    sink: &mut dyn Sink,
+) -> Result<()> {
     let stage = &target.stage.stage;
     // 確認の前に読むので、読み込みで AWS を書き換えない (削除予定の managed secret を
     // 復元しない)。対象を決めるのに使うのは stage・project 名・cloudfront の宣言だけ
-    let (context, _) = load_context_read_only(stage)?;
+    let (context, _) = load_context_read_only(cli, stage)?;
     let targets = waf_destroy_targets(&context, target.name.as_deref())?;
-    let sdk = crate::aws_util::load_sdk().await;
+    let sdk = cli.sdk().await.clone();
     let (stacks, store) = (AwsStacks { sdk: &sdk }, AwsSecretStore::new(sdk.clone()));
     let edge = EdgeDeploy {
         stacks: &stacks,
@@ -845,12 +881,13 @@ pub async fn waf_destroy(target: &EdgeTarget, yes: bool, sink: &mut dyn Sink) ->
 // ---- inbound ----
 
 pub async fn inbound_destroy(
+    cli: &CliEnv,
     stage: &str,
     name: &str,
     yes: bool,
     sink: &mut dyn Sink,
 ) -> Result<()> {
-    let (context, _) = load_context(stage)?;
+    let (context, _) = load_context(cli, stage)?;
     let Some(inlet) = context.inbound.get(name) else {
         bail!("inbound.{name} がありません");
     };
@@ -858,7 +895,7 @@ pub async fn inbound_destroy(
         "受信停止後36時間以上経過し、原本の照合・必要な退避を終えましたか？",
         yes,
     )?;
-    let sdk = crate::aws_util::load_sdk().await;
+    let sdk = cli.sdk().await.clone();
     let (stacks, aws) = (AwsStacks { sdk: &sdk }, AwsInbound { sdk: &sdk });
     inbound_deploy(&stacks, &aws).delete(inlet).await?;
     let domain = &inlet.config.domain;

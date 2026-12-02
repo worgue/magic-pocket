@@ -95,3 +95,6 @@ aws-sdk-sqs = { version = "1", default-features = false, features = ["default-ht
 aws-sdk-cloudwatchlogs = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
 # `pocket waf` (IPSet の読み書きと rate rule の managed keys)。rustc の最大メモリは約 1.0GB
 aws-sdk-wafv2 = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
+
+[dev-dependencies]
+aws-smithy-mocks = "0.3"

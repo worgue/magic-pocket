@@ -328,8 +328,9 @@ impl ContainerAws for AwsContainer<'_> {
         if stack_arn.is_empty() {
             return Ok(());
         }
-        let config = crate::aws_util::regional_config(self.build.sdk, region);
-        aws_sdk_resourcegroupstagging::Client::new(&config)
+        self.build
+            .sdk
+            .client::<aws_sdk_resourcegroupstagging::Client>(region)
             .tag_resources()
             .resource_arn_list(stack_arn)
             .tags(format!("pocket:consumer:{slug}"), "deployed")
@@ -351,8 +352,8 @@ impl ContainerAws for AwsContainer<'_> {
     }
 
     async fn repository_uri(&self, c: &ContainerContext) -> Result<Option<String>> {
-        let config = crate::aws_util::regional_config(self.build.sdk, &c.region);
-        super::ecr::repository_uri(&aws_sdk_ecr::Client::new(&config), &c.ecr_name).await
+        let client = self.build.sdk.client::<aws_sdk_ecr::Client>(&c.region);
+        super::ecr::repository_uri(&client, &c.ecr_name).await
     }
 
     async fn sync_image(&self, c: &ContainerContext) -> Result<()> {

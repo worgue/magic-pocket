@@ -14,12 +14,12 @@
 use std::time::Duration;
 
 use anyhow::{bail, Context as _, Result};
-use aws_config::SdkConfig;
 use clap::{Args, Subcommand};
 use magic_pocket_settings::context::{CloudFrontContext, CloudFrontWafRateLimitContext, Context};
 use magic_pocket_settings::model::RateLimitAction;
 
-use crate::aws_util::{load_sdk, regional_config, sdk_error};
+use crate::aws_util::{sdk_error, Sdk};
+use crate::cli_env::CliEnv;
 use crate::context::load_context_read_only;
 use crate::deploy::edge::{format_rate_limit, EDGE_REGION};
 use crate::deploy::interaction::{Interaction, Prompt};
@@ -139,7 +139,7 @@ pub trait WafApi {
     async fn fetch_text(&self, url: &str) -> Result<String>;
 }
 
-pub async fn run(command: WafCommand) -> Result<()> {
+pub async fn run(cli: &CliEnv, command: WafCommand) -> Result<()> {
     let target = match &command {
         WafCommand::Ip { command } => match command {
             IpCommand::List { target }
@@ -151,8 +151,8 @@ pub async fn run(command: WafCommand) -> Result<()> {
             command: RatelimitCommand::List { target },
         } => target.clone(),
     };
-    let (context, _) = load_context_read_only(&target.stage)?;
-    let sdk = load_sdk().await;
+    let (context, _) = load_context_read_only(cli, &target.stage)?;
+    let sdk = cli.sdk().await.clone();
     let api = SdkWaf::new(&sdk);
     let mut sink = Terminal::new();
     let sink: &mut dyn Sink = &mut sink;
@@ -214,7 +214,7 @@ fn cf_context<'c>(context: &'c Context, name: &str) -> Result<&'c CloudFrontCont
     Ok(cf)
 }
 
-async fn waf_outputs(sdk: &SdkConfig, cf: &CloudFrontContext) -> Result<Option<StackOutputs>> {
+async fn waf_outputs(sdk: &Sdk, cf: &CloudFrontContext) -> Result<Option<StackOutputs>> {
     let description = CfnClient::new(sdk, EDGE_REGION)
         .describe(&waf_stack_name(cf))
         .await?;
@@ -452,9 +452,9 @@ pub struct SdkWaf {
 }
 
 impl SdkWaf {
-    pub fn new(sdk: &SdkConfig) -> Self {
+    pub fn new(sdk: &Sdk) -> Self {
         Self {
-            client: aws_sdk_wafv2::Client::new(&regional_config(sdk, EDGE_REGION)),
+            client: sdk.client::<aws_sdk_wafv2::Client>(EDGE_REGION),
             http: reqwest::Client::new(),
         }
     }

@@ -9,7 +9,6 @@
 use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{anyhow, bail, Result};
-use aws_config::{Region, SdkConfig};
 use magic_pocket_settings::context::{
     CloudFrontContext, ContainerContext, Context, DsqlContext, HostedZone, InboundContext,
     InboundDomainContext, RdsContext, S3Context, SecretsContext, VpcContext,
@@ -26,7 +25,7 @@ use super::report::Evaluator;
 use super::resource::Resource;
 use super::sink::Sink;
 use super::{dsql as dsql_status, s3 as s3_status};
-use crate::aws_util::{has_code, sdk_error};
+use crate::aws_util::{has_code, sdk_error, Sdk};
 use crate::deploy::backup::AwsBackup;
 use crate::deploy::secret_store::{read_managed, ManagedSecrets};
 use crate::deploy::template_secrets;
@@ -42,7 +41,7 @@ const EDGE_REGION: &str = "us-east-1";
 
 pub struct AwsEvaluator<'a> {
     ctx: &'a Context,
-    sdk: SdkConfig,
+    sdk: Sdk,
     /// (region, stack 名) → describe の結果
     stacks: HashMap<(String, String), Option<StackDescription>>,
     /// pocket_key → managed secret (store に無ければ `None`)
@@ -51,7 +50,7 @@ pub struct AwsEvaluator<'a> {
 }
 
 impl<'a> AwsEvaluator<'a> {
-    pub fn new(ctx: &'a Context, sdk: SdkConfig) -> Self {
+    pub fn new(ctx: &'a Context, sdk: Sdk) -> Self {
         Self {
             ctx,
             sdk,
@@ -59,13 +58,6 @@ impl<'a> AwsEvaluator<'a> {
             secrets: HashMap::new(),
             hosted_zones: None,
         }
-    }
-
-    fn config(&self, region: &str) -> SdkConfig {
-        self.sdk
-            .to_builder()
-            .region(Region::new(region.to_string()))
-            .build()
     }
 
     // ---- stack ----
@@ -336,7 +328,7 @@ impl<'a> AwsEvaluator<'a> {
         }
         sink.log(&format!("Searching hostedzone_id from domain: {domain}"));
         if self.hosted_zones.is_none() {
-            let client = aws_sdk_route53::Client::new(&self.sdk);
+            let client = self.sdk.default_client::<aws_sdk_route53::Client>();
             let response = client
                 .list_hosted_zones()
                 .send()
@@ -398,7 +390,7 @@ impl<'a> AwsEvaluator<'a> {
     // ---- container ----
 
     async fn container(&mut self, c: &ContainerContext) -> Result<ResourceStatus> {
-        let lambda = aws_sdk_lambda::Client::new(&self.config(&c.region));
+        let lambda = self.sdk.client::<aws_sdk_lambda::Client>(&c.region);
         let mut handlers = Vec::new();
         for handler in c.handlers.values() {
             handlers.push(handler_state(&lambda, &handler.function_name).await?);
@@ -460,7 +452,7 @@ impl<'a> AwsEvaluator<'a> {
 
     /// ECR の `:<stage>` tag の image の digest (repository か image が無ければ `None`)
     pub(crate) async fn image_hash(&self, c: &ContainerContext) -> Result<Option<String>> {
-        let client = aws_sdk_ecr::Client::new(&self.config(&c.region));
+        let client = self.sdk.client::<aws_sdk_ecr::Client>(&c.region);
         let response = client
             .describe_images()
             .repository_name(&c.ecr_name)
@@ -502,7 +494,7 @@ impl<'a> AwsEvaluator<'a> {
         region: &str,
         identifier: &str,
     ) -> Result<Option<ClusterState>> {
-        let client = aws_sdk_rds::Client::new(&self.config(region));
+        let client = self.sdk.client::<aws_sdk_rds::Client>(region);
         let response = client
             .describe_db_clusters()
             .db_cluster_identifier(identifier)
@@ -521,7 +513,9 @@ impl<'a> AwsEvaluator<'a> {
 
     /// static のパスワードを入れた secret (Secrets Manager) の ARN。無ければ `None`
     async fn static_secret_arn(&self, rds: &RdsContext) -> Result<Option<String>> {
-        let client = aws_sdk_secretsmanager::Client::new(&self.config(&rds.region));
+        let client = self
+            .sdk
+            .client::<aws_sdk_secretsmanager::Client>(&rds.region);
         let response = client
             .describe_secret()
             .secret_id(&rds.credentials_secret_name)
@@ -551,9 +545,11 @@ impl<'a> AwsEvaluator<'a> {
     }
 
     async fn rds_state_for_container(&self, rds: &RdsContext) -> Result<RdsState> {
-        let security_group_id =
-            crate::ec2::security_group_id(&self.config(&rds.region), &rds.security_group_name)
-                .await?;
+        let security_group_id = crate::ec2::security_group_id(
+            &self.sdk.signing_config(&rds.region),
+            &rds.security_group_name,
+        )
+        .await?;
         let cluster = self.rds_cluster(rds).await?;
         let is_static = rds.password_strategy == PasswordStrategy::Static;
         let static_secret_arn = if is_static && rds.secret_store == StoreType::Sm {
@@ -605,7 +601,7 @@ impl<'a> AwsEvaluator<'a> {
             return Ok(false);
         }
         if rds.secret_store == StoreType::Ssm {
-            let client = aws_sdk_ssm::Client::new(&self.config(&rds.region));
+            let client = self.sdk.client::<aws_sdk_ssm::Client>(&rds.region);
             let response = client
                 .get_parameter()
                 .name(&rds.credentials_secret_name)
@@ -627,7 +623,9 @@ impl<'a> AwsEvaluator<'a> {
         let Some(arn) = self.master_user_secret_arn(rds, Some(cluster)).await? else {
             return Ok(true);
         };
-        let client = aws_sdk_secretsmanager::Client::new(&self.config(&rds.region));
+        let client = self
+            .sdk
+            .client::<aws_sdk_secretsmanager::Client>(&rds.region);
         let response = client
             .describe_secret()
             .secret_id(&arn)
@@ -662,7 +660,7 @@ impl<'a> AwsEvaluator<'a> {
     // ---- S3 ----
 
     async fn s3(&self, s3: &S3Context, sink: &mut dyn Sink) -> Result<ResourceStatus> {
-        let client = aws_sdk_s3::Client::new(&self.config(&s3.region));
+        let client = self.sdk.client::<aws_sdk_s3::Client>(&s3.region);
         let bucket = s3.bucket_name.as_str();
         match client.head_bucket().bucket(bucket).send().await {
             Ok(_) => {}
@@ -733,7 +731,9 @@ impl<'a> AwsEvaluator<'a> {
         if targets.is_empty() {
             return Ok(Vec::new());
         }
-        let identity = aws_sdk_sts::Client::new(&self.sdk)
+        let identity = self
+            .sdk
+            .default_client::<aws_sdk_sts::Client>()
             .get_caller_identity()
             .send()
             .await
@@ -741,7 +741,7 @@ impl<'a> AwsEvaluator<'a> {
         let account = identity.account().unwrap_or_default();
         let mut states = Vec::new();
         for target in targets {
-            let client = aws_sdk_sns::Client::new(&self.config(&target.region));
+            let client = self.sdk.client::<aws_sdk_sns::Client>(&target.region);
             let topic_arn = format!(
                 "arn:aws:sns:{}:{account}:{}",
                 target.region, target.topic_name
@@ -889,7 +889,7 @@ fn inbound_alarm_lines(outputs: &[StackOutput]) -> Vec<String> {
 }
 
 /// VPC の template (EFS の filesystem id を引いて描く。Context が無くても使える)
-pub(crate) async fn vpc_template(sdk: &SdkConfig, v: &VpcContext) -> Result<StackTemplate> {
+pub(crate) async fn vpc_template(sdk: &Sdk, v: &VpcContext) -> Result<StackTemplate> {
     let efs_id = match v.efs.as_ref() {
         Some(efs) => efs_filesystem_id(sdk, &efs.region, &efs.name).await?,
         None => None,
@@ -898,8 +898,8 @@ pub(crate) async fn vpc_template(sdk: &SdkConfig, v: &VpcContext) -> Result<Stac
 }
 
 /// Name タグが一致する EFS の id
-async fn efs_filesystem_id(sdk: &SdkConfig, region: &str, name: &str) -> Result<Option<String>> {
-    let client = aws_sdk_efs::Client::new(&crate::aws_util::regional_config(sdk, region));
+async fn efs_filesystem_id(sdk: &Sdk, region: &str, name: &str) -> Result<Option<String>> {
+    let client = sdk.client::<aws_sdk_efs::Client>(region);
     let response = client
         .describe_file_systems()
         .send()

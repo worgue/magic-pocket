@@ -8,7 +8,6 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context as _, Result};
-use aws_config::SdkConfig;
 use magic_pocket_settings::context::{Context, RdsContext, VpcContext};
 use magic_pocket_settings::model::{PasswordStrategy, StoreType};
 use magic_pocket_settings::pyjson;
@@ -18,7 +17,7 @@ use super::generate::master_password;
 use super::poll::wait_until;
 use super::stacks::{self, Stacks};
 use super::stored_value::{PutResult, StoredValues};
-use crate::aws_util::{has_code, regional_config, sdk_error};
+use crate::aws_util::{has_code, sdk_error, Sdk};
 use crate::stack::ops::{cfn_status, stack_outputs, ResourceStatus, WaitOptions};
 use crate::stack::vpc as vpc_stack;
 use crate::status::rds::{self as rds_status, ClusterState};
@@ -721,7 +720,7 @@ fn delete_timeout_message(what: &str, wait: WaitOptions) -> String {
 
 /// AWS に対する [`RdsAws`]
 pub struct AwsRds<'a> {
-    pub sdk: &'a SdkConfig,
+    pub sdk: &'a Sdk,
     pub region: &'a str,
 }
 
@@ -774,16 +773,12 @@ fn scaling_configuration(
 }
 
 impl AwsRds<'_> {
-    fn config(&self) -> SdkConfig {
-        regional_config(self.sdk, self.region)
-    }
-
     fn rds(&self) -> aws_sdk_rds::Client {
-        aws_sdk_rds::Client::new(&self.config())
+        self.sdk.client(self.region)
     }
 
     fn sm(&self) -> aws_sdk_secretsmanager::Client {
-        aws_sdk_secretsmanager::Client::new(&self.config())
+        self.sdk.client(self.region)
     }
 }
 
@@ -867,7 +862,7 @@ impl RdsAws for AwsRds<'_> {
     }
 
     async fn security_group_id(&self, name: &str) -> Result<Option<String>> {
-        crate::ec2::security_group_id(&self.config(), name).await
+        crate::ec2::security_group_id(&self.sdk.signing_config(self.region), name).await
     }
 
     async fn create_security_group(&self, args: &Json) -> Result<String> {
@@ -877,7 +872,7 @@ impl RdsAws for AwsRds<'_> {
                 .ok_or_else(|| anyhow!("security group の引数 {key} がありません"))
         };
         crate::ec2::create_security_group(
-            &self.config(),
+            &self.sdk.signing_config(self.region),
             field("GroupName")?,
             field("Description")?,
             field("VpcId")?,
@@ -886,7 +881,7 @@ impl RdsAws for AwsRds<'_> {
     }
 
     async fn delete_security_group(&self, group_id: &str) -> Result<()> {
-        crate::ec2::delete_security_group(&self.config(), group_id).await
+        crate::ec2::delete_security_group(&self.sdk.signing_config(self.region), group_id).await
     }
 
     async fn create_cluster(&self, args: &Json) -> Result<()> {
@@ -996,7 +991,7 @@ impl RdsAws for AwsRds<'_> {
     }
 
     async fn ssm_parameter_exists(&self, name: &str) -> Result<bool> {
-        let client = aws_sdk_ssm::Client::new(&self.config());
+        let client = self.sdk.client::<aws_sdk_ssm::Client>(self.region);
         match client.get_parameter().name(name).send().await {
             Ok(_) => Ok(true),
             Err(e) if has_code(&e, &["ParameterNotFound"]) => Ok(false),

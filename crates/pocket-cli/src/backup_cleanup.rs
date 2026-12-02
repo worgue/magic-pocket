@@ -14,10 +14,11 @@ use std::time::Duration;
 
 use anyhow::{bail, Result};
 use clap::Subcommand;
-use magic_pocket_rs::config::find_toml_path;
 use magic_pocket_settings::Settings;
 
-use crate::aws_util::{has_code, regional_config, sdk_error};
+use crate::aws_util::{has_code, sdk_error};
+use crate::cli_env::CliEnv;
+use crate::context::find_toml_path;
 use crate::deploy::interaction::{Interaction, Prompt};
 use crate::resource::dsql_backup::{
     is_access_denied, list_recovery_points_by_resource, py_iso, RecoveryPoint,
@@ -150,9 +151,9 @@ async fn delete_recovery_point(
     Ok(())
 }
 
-pub async fn run_backup(command: BackupCommand, sink: &mut dyn Sink) -> Result<()> {
+pub async fn run_backup(cli: &CliEnv, command: BackupCommand, sink: &mut dyn Sink) -> Result<()> {
     let BackupCommand::Cleanup { stage, yes } = command;
-    let (context, _) = crate::context::load_context(&stage)?;
+    let (context, _) = crate::context::load_context(cli, &stage)?;
     let Some(backup) = context.backup.as_ref() else {
         bail!("この stage には AWS Backup の対象 DB (dsql / managed rds) がありません。");
     };
@@ -169,14 +170,14 @@ pub async fn run_backup(command: BackupCommand, sink: &mut dyn Sink) -> Result<(
              ガードなので、削除する時だけ宣言することを推奨します。"
         );
     }
-    let sdk = crate::aws_util::load_sdk().await;
+    let sdk = cli.sdk().await.clone();
     let mut targets: Vec<String> = crate::deploy::parts::backup_targets(&sdk, &context)
         .await?
         .into_values()
         .collect();
     targets.sort();
     let api = AwsStagePoints {
-        client: aws_sdk_backup::Client::new(&regional_config(&sdk, &backup.region)),
+        client: sdk.client::<aws_sdk_backup::Client>(&backup.region),
     };
     let prompt = Interaction { assume_yes: yes };
     cleanup(&api, &targets, &backup.vault_name, &prompt, sink).await
@@ -515,22 +516,22 @@ impl LegacyApi for AwsLegacy {
 }
 
 pub async fn run_cleanup_deprecated(
+    cli: &CliEnv,
     stage: &str,
     delete_recovery_points: bool,
     dry_run: bool,
     yes: bool,
     sink: &mut dyn Sink,
 ) -> Result<()> {
-    let (settings, advisories) = Settings::load(&find_toml_path()?, stage)?;
+    let (settings, advisories) = Settings::load(&find_toml_path(cli)?, stage)?;
     for advisory in advisories {
         eprintln!("{}", advisory.message);
     }
     let region = settings.general.region.clone();
-    let sdk = crate::aws_util::load_sdk().await;
-    let config = regional_config(&sdk, &region);
+    let sdk = cli.sdk().await.clone();
     let api = AwsLegacy {
-        backup: aws_sdk_backup::Client::new(&config),
-        iam: aws_sdk_iam::Client::new(&config),
+        backup: sdk.client::<aws_sdk_backup::Client>(&region),
+        iam: sdk.client::<aws_sdk_iam::Client>(&region),
     };
     let options = LegacyOptions {
         delete_recovery_points,

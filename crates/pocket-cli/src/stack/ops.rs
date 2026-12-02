@@ -309,12 +309,9 @@ pub struct CfnClient {
 }
 
 impl CfnClient {
-    pub fn new(sdk: &aws_config::SdkConfig, region: &str) -> Self {
-        let config = aws_sdk_cloudformation::config::Builder::from(sdk)
-            .region(aws_config::Region::new(region.to_string()))
-            .build();
+    pub fn new(sdk: &crate::aws_util::Sdk, region: &str) -> Self {
         Self {
-            client: aws_sdk_cloudformation::Client::from_conf(config),
+            client: sdk.client::<aws_sdk_cloudformation::Client>(region),
         }
     }
 

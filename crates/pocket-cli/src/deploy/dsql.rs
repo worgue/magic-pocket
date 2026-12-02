@@ -7,13 +7,12 @@
 //! 握りつぶさずに止める (権限不足を「cluster 無し」と見なすと、2 つ目の cluster を作る)
 
 use anyhow::Result;
-use aws_config::SdkConfig;
 use magic_pocket_settings::context::DsqlContext;
 use serde_json::{json, Value as Json};
 
 use super::poll::wait_until;
 use super::stored_value::StoredValues;
-use crate::aws_util::{has_code, regional_config, sdk_error};
+use crate::aws_util::{has_code, sdk_error, Sdk};
 use crate::stack::ops::WaitOptions;
 use crate::status::sink::Sink;
 
@@ -172,12 +171,8 @@ impl<A: DsqlApi, V: StoredValues> DsqlDeploy<'_, A, V> {
 /// `Name` タグが一致する最初の cluster (全ページをたどる)。
 ///
 /// 一覧の後で消えた cluster は飛ばす。他の error は止める
-pub async fn find_cluster(
-    sdk: &SdkConfig,
-    region: &str,
-    tag_name: &str,
-) -> Result<Option<DsqlCluster>> {
-    let client = aws_sdk_dsql::Client::new(&regional_config(sdk, region));
+pub async fn find_cluster(sdk: &Sdk, region: &str, tag_name: &str) -> Result<Option<DsqlCluster>> {
+    let client = sdk.client::<aws_sdk_dsql::Client>(region);
     let mut pages = client.list_clusters().into_paginator().send();
     while let Some(page) = pages.next().await {
         let page = page.map_err(|e| sdk_error("dsql list_clusters", &e))?;
@@ -213,12 +208,12 @@ pub async fn find_cluster(
 
 /// AWS に対する [`DsqlApi`]
 pub struct AwsDsql<'a> {
-    pub sdk: &'a SdkConfig,
+    pub sdk: &'a Sdk,
 }
 
 impl AwsDsql<'_> {
     fn client(&self, region: &str) -> aws_sdk_dsql::Client {
-        aws_sdk_dsql::Client::new(&regional_config(self.sdk, region))
+        self.sdk.client::<aws_sdk_dsql::Client>(region)
     }
 }
 

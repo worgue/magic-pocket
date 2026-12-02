@@ -11,13 +11,14 @@
 
 use anyhow::{bail, Context as _, Result};
 use clap::{Subcommand, ValueEnum};
-use magic_pocket_rs::config::find_toml_path;
 use magic_pocket_settings::context::Context;
 use magic_pocket_settings::model::{BuildBackend, StoreType};
 use magic_pocket_settings::{pyjson, Settings};
 use serde_json::{json, Map, Value as Json};
 
-use crate::aws_util::{load_sdk, regional_config, sdk_error};
+use crate::aws_util::sdk_error;
+use crate::cli_env::CliEnv;
+use crate::context::find_toml_path;
 use crate::stack::roles::stage_role_specs;
 
 #[derive(Subcommand)]
@@ -68,24 +69,26 @@ pub enum ListFormat {
     Json,
 }
 
-pub async fn run(command: PermissionsCommand) -> Result<()> {
+pub async fn run(cli: &CliEnv, command: PermissionsCommand) -> Result<()> {
     match command {
         PermissionsCommand::List { stage, format } => {
-            print!("{}", list_output(&load_settings(&stage)?, format));
+            print!("{}", list_output(&load_settings(cli, &stage)?, format));
         }
         PermissionsCommand::RoleNames { stage } => {
-            print!("{}", role_names_output(&load_settings(&stage)?));
+            print!("{}", role_names_output(&load_settings(cli, &stage)?));
         }
         PermissionsCommand::Roles { stage, account_id } => {
-            let (ctx, _) = crate::context::load_context(&stage)?;
+            let (ctx, _) = crate::context::load_context(cli, &stage)?;
             let Some(general) = ctx.general.as_ref() else {
                 bail!("[general] が見つかりません");
             };
             let account = match account_id {
                 Some(account) => account,
-                None => caller_account(&general.region).await?,
+                None => caller_account(cli, &general.region).await?,
             };
-            let boundary_env = std::env::var("CODEBUILD_PERMISSIONS_BOUNDARY").ok();
+            let boundary_env = cli
+                .var("CODEBUILD_PERMISSIONS_BOUNDARY")
+                .map(str::to_string);
             print!(
                 "{}",
                 roles_output(&ctx, &stage, &account, boundary_env.as_deref())?
@@ -95,8 +98,8 @@ pub async fn run(command: PermissionsCommand) -> Result<()> {
     Ok(())
 }
 
-fn load_settings(stage: &str) -> Result<Settings> {
-    let toml_path = find_toml_path()?;
+fn load_settings(cli: &CliEnv, stage: &str) -> Result<Settings> {
+    let toml_path = find_toml_path(cli)?;
     let (settings, advisories) = Settings::load(&toml_path, stage)?;
     for advisory in advisories {
         eprintln!("{}", advisory.message);
@@ -104,9 +107,10 @@ fn load_settings(stage: &str) -> Result<Settings> {
     Ok(settings)
 }
 
-async fn caller_account(region: &str) -> Result<String> {
-    let sdk = load_sdk().await;
-    let identity = aws_sdk_sts::Client::new(&regional_config(&sdk, region))
+async fn caller_account(cli: &CliEnv, region: &str) -> Result<String> {
+    let sdk = cli.sdk().await.clone();
+    let identity = sdk
+        .client::<aws_sdk_sts::Client>(region)
         .get_caller_identity()
         .send()
         .await

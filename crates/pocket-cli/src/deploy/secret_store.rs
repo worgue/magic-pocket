@@ -8,13 +8,12 @@
 use std::collections::BTreeSet;
 
 use anyhow::{anyhow, Result};
-use aws_config::SdkConfig;
 use magic_pocket_settings::context::SecretsContext;
 use magic_pocket_settings::model::StoreType;
 use magic_pocket_settings::pyjson;
 use serde_json::{Map, Value as Json};
 
-use crate::aws_util::{has_code, regional_config, sdk_error};
+use crate::aws_util::{has_code, sdk_error, Sdk};
 
 /// pocket managed secret の中身 (key → 文字列か、sub key → 文字列の dict)
 pub type ManagedSecrets = Map<String, Json>;
@@ -43,7 +42,7 @@ pub trait SecretStore {
 
 /// AWS の store。削除予約中の SM secret は復元してから読む (Python 版と同じ)
 pub struct AwsSecretStore {
-    sdk: SdkConfig,
+    sdk: Sdk,
 }
 
 /// Secrets Manager の secret 1 つ分 (全 stage・全 project の値を持つ)
@@ -53,16 +52,17 @@ struct SmDocument {
 }
 
 impl AwsSecretStore {
-    pub fn new(sdk: SdkConfig) -> Self {
+    pub fn new(sdk: Sdk) -> Self {
         Self { sdk }
     }
 
     fn sm(&self, view: &SecretsContext) -> aws_sdk_secretsmanager::Client {
-        aws_sdk_secretsmanager::Client::new(&regional_config(&self.sdk, &view.region))
+        self.sdk
+            .client::<aws_sdk_secretsmanager::Client>(&view.region)
     }
 
     fn ssm(&self, view: &SecretsContext) -> aws_sdk_ssm::Client {
-        aws_sdk_ssm::Client::new(&regional_config(&self.sdk, &view.region))
+        self.sdk.client::<aws_sdk_ssm::Client>(&view.region)
     }
 
     async fn update_sm(&self, view: &SecretsContext, secrets: &ManagedSecrets) -> Result<()> {
@@ -274,10 +274,9 @@ impl SecretStore for AwsSecretStore {
     }
 
     async fn user_secret_exists(&self, name: &str, store: StoreType, region: &str) -> Result<bool> {
-        let config = regional_config(&self.sdk, region);
         match store {
             StoreType::Ssm => {
-                let client = aws_sdk_ssm::Client::new(&config);
+                let client = self.sdk.client::<aws_sdk_ssm::Client>(region);
                 match client.get_parameter().name(name).send().await {
                     Ok(_) => Ok(true),
                     Err(e) if has_code(&e, NOT_FOUND) => Ok(false),
@@ -285,7 +284,7 @@ impl SecretStore for AwsSecretStore {
                 }
             }
             StoreType::Sm => {
-                let client = aws_sdk_secretsmanager::Client::new(&config);
+                let client = self.sdk.client::<aws_sdk_secretsmanager::Client>(region);
                 match client.describe_secret().secret_id(name).send().await {
                     Ok(_) => Ok(true),
                     Err(e) if has_code(&e, NOT_FOUND) => Ok(false),
@@ -301,14 +300,13 @@ impl SecretStore for AwsSecretStore {
 /// `restore` が真なら削除予約中の SM secret を復元してから読み、偽なら無いものとして扱う
 /// (`status` は AWS に書かない)
 pub async fn read_managed(
-    sdk: &SdkConfig,
+    sdk: &Sdk,
     view: &SecretsContext,
     restore: bool,
 ) -> Result<Option<ManagedSecrets>> {
-    let config = regional_config(sdk, &view.region);
     match view.store {
         StoreType::Sm => {
-            let client = aws_sdk_secretsmanager::Client::new(&config);
+            let client = sdk.client::<aws_sdk_secretsmanager::Client>(&view.region);
             let Some(document) = sm_document(&client, view, restore).await? else {
                 return Ok(None);
             };
@@ -320,7 +318,7 @@ pub async fn read_managed(
             Ok(Some(project.cloned().unwrap_or_default()))
         }
         StoreType::Ssm => {
-            let client = aws_sdk_ssm::Client::new(&config);
+            let client = sdk.client::<aws_sdk_ssm::Client>(&view.region);
             Ok(Some(read_ssm(&client, view).await?))
         }
     }

@@ -27,6 +27,7 @@ use anyhow::{bail, Result};
 use clap::{Args, Subcommand, ValueEnum};
 use magic_pocket_settings::context::{ContainerContext, Context};
 
+use crate::cli_env::CliEnv;
 use crate::context::load_context_read_only;
 use crate::status::aws::AwsEvaluator;
 use crate::status::sink::Terminal;
@@ -466,28 +467,36 @@ pub enum InboundCommand {
     },
 }
 
-pub async fn run(command: ResourceCommand) -> Result<()> {
+pub async fn run(cli: &CliEnv, command: ResourceCommand) -> Result<()> {
     let mut sink = Terminal::new();
     match command {
-        ResourceCommand::Vpc { command } => vpc::run(command, &mut sink).await,
-        ResourceCommand::Container { command } => container::run(command, &mut sink).await,
-        ResourceCommand::S3 { command } => db::run_s3(command, &mut sink).await,
-        ResourceCommand::Rds { command } => db::run_rds(command, &mut sink).await,
-        ResourceCommand::Dsql { command } => run_dsql(command, &mut sink).await,
-        ResourceCommand::Cloudfront { command } => edge::run_cloudfront(command, &mut sink).await,
-        ResourceCommand::CloudfrontKeys { command } => edge::run_keys(command, &mut sink).await,
-        ResourceCommand::CloudfrontWaf { command } => edge::run_waf(command, &mut sink).await,
-        ResourceCommand::Image { command } => container::run_image(command).await,
-        ResourceCommand::Neon { command } => neon::run(command, &mut sink).await,
+        ResourceCommand::Vpc { command } => vpc::run(cli, command, &mut sink).await,
+        ResourceCommand::Container { command } => container::run(cli, command, &mut sink).await,
+        ResourceCommand::S3 { command } => db::run_s3(cli, command, &mut sink).await,
+        ResourceCommand::Rds { command } => db::run_rds(cli, command, &mut sink).await,
+        ResourceCommand::Dsql { command } => run_dsql(cli, command, &mut sink).await,
+        ResourceCommand::Cloudfront { command } => {
+            edge::run_cloudfront(cli, command, &mut sink).await
+        }
+        ResourceCommand::CloudfrontKeys { command } => {
+            edge::run_keys(cli, command, &mut sink).await
+        }
+        ResourceCommand::CloudfrontWaf { command } => edge::run_waf(cli, command, &mut sink).await,
+        ResourceCommand::Image { command } => container::run_image(cli, command).await,
+        ResourceCommand::Neon { command } => neon::run(cli, command, &mut sink).await,
         ResourceCommand::Inbound { target, command } => {
-            inbound::run(&target, command, &mut sink).await
+            inbound::run(cli, &target, command, &mut sink).await
         }
     }
 }
 
-async fn run_dsql(command: DsqlCommand, sink: &mut dyn crate::status::sink::Sink) -> Result<()> {
+async fn run_dsql(
+    cli: &CliEnv,
+    command: DsqlCommand,
+    sink: &mut dyn crate::status::sink::Sink,
+) -> Result<()> {
     let (stage, command) = match command {
-        DsqlCommand::Db(command) => return db::run_dsql(command, sink).await,
+        DsqlCommand::Db(command) => return db::run_dsql(cli, command, sink).await,
         DsqlCommand::Backup {
             stage,
             vault,
@@ -531,17 +540,17 @@ async fn run_dsql(command: DsqlCommand, sink: &mut dyn crate::status::sink::Sink
             (stage, DsqlBackupCommand::RestoreStatus { job_id })
         }
     };
-    dsql_backup::run(&stage.stage, command, sink).await
+    dsql_backup::run(cli, &stage.stage, command, sink).await
 }
 
 /// stage の Context (AWS に何も書かない) と、AWS の設定
-async fn load(stage: &str) -> Result<(Context, aws_config::SdkConfig)> {
-    let (context, _toml_dir) = load_context_read_only(stage)?;
-    let sdk = crate::aws_util::load_sdk().await;
+async fn load(cli: &CliEnv, stage: &str) -> Result<(Context, crate::aws_util::Sdk)> {
+    let (context, _toml_dir) = load_context_read_only(cli, stage)?;
+    let sdk = cli.sdk().await.clone();
     Ok((context, sdk))
 }
 
-fn evaluator<'a>(context: &'a Context, sdk: &aws_config::SdkConfig) -> AwsEvaluator<'a> {
+fn evaluator<'a>(context: &'a Context, sdk: &crate::aws_util::Sdk) -> AwsEvaluator<'a> {
     AwsEvaluator::new(context, sdk.clone())
 }
 
@@ -549,10 +558,11 @@ fn evaluator<'a>(context: &'a Context, sdk: &aws_config::SdkConfig) -> AwsEvalua
 ///
 /// 優先順: 明示の引数 > `POCKET_CONTAINER` > container が 1 つだけならそれ
 pub fn resolve_container<'c>(
+    cli: &CliEnv,
     context: &'c Context,
     name: Option<&str>,
 ) -> Result<&'c ContainerContext> {
-    let env = std::env::var("POCKET_CONTAINER").ok();
+    let env = cli.var("POCKET_CONTAINER").map(str::to_string);
     let mut defined: Vec<&String> = context.container.keys().collect();
     defined.sort();
     let defined = defined

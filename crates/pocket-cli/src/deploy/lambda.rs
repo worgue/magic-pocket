@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, Result};
 use magic_pocket_settings::context::ContainerContext;
 
-use crate::aws_util::{has_code, regional_config, sdk_error};
+use crate::aws_util::{has_code, sdk_error};
 use crate::stack::ops::ResourceStatus;
 use crate::status::container::{handler_status, HandlerState};
 use crate::status::sink::Sink;
@@ -192,9 +192,9 @@ pub struct AwsLambda {
 }
 
 impl AwsLambda {
-    pub fn new(sdk: &aws_config::SdkConfig, region: &str) -> Self {
+    pub fn new(sdk: &crate::aws_util::Sdk, region: &str) -> Self {
         Self {
-            client: aws_sdk_lambda::Client::new(&regional_config(sdk, region)),
+            client: sdk.client::<aws_sdk_lambda::Client>(region),
         }
     }
 }

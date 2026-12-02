@@ -8,12 +8,11 @@
 use std::time::Instant;
 
 use anyhow::{bail, Context as _, Result};
-use aws_config::SdkConfig;
 use magic_pocket_settings::context::{Context, HostedZone, InboundDomainContext};
 use serde_json::Value as Json;
 
 use super::stacks::{wait, Stacks};
-use crate::aws_util::{has_code, regional_config, sdk_error};
+use crate::aws_util::{has_code, sdk_error, Sdk};
 use crate::stack::inbound::inbound_domain_stack;
 use crate::stack::ops::{cfn_status, stack_outputs, template_synced, ResourceStatus, WaitOptions};
 use crate::stack::{StackOutputs, StackTemplate};
@@ -275,12 +274,12 @@ pub async fn cleanup_unused_inbound_domains(
 
 /// AWS に対する [`InboundDomainAws`]
 pub struct AwsInboundDomain<'a> {
-    pub sdk: &'a SdkConfig,
+    pub sdk: &'a Sdk,
 }
 
 impl InboundDomainAws for AwsInboundDomain<'_> {
     async fn verification_status(&self, region: &str, domain: &str) -> Result<Option<String>> {
-        let client = aws_sdk_sesv2::Client::new(&regional_config(self.sdk, region));
+        let client = self.sdk.client::<aws_sdk_sesv2::Client>(region);
         match client
             .get_email_identity()
             .email_identity(domain)
@@ -299,7 +298,7 @@ impl InboundDomainAws for AwsInboundDomain<'_> {
         if let Some(id) = override_id.filter(|id| !id.is_empty()) {
             return Ok(id.to_string());
         }
-        let client = aws_sdk_route53::Client::new(self.sdk);
+        let client = self.sdk.default_client::<aws_sdk_route53::Client>();
         let response = client
             .list_hosted_zones()
             .send()

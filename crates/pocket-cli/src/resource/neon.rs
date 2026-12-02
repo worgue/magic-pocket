@@ -13,6 +13,7 @@ use magic_pocket_settings::model::{StoreType, UserSecretSpec, UserSecretType};
 
 use super::neon_api::{ensure_url, DestroyPlan, Neon, NeonApi};
 use super::{pyrepr, Stage};
+use crate::cli_env::CliEnv;
 use crate::deploy::interaction::{Interaction, Prompt};
 use crate::deploy::secret_store::{AwsSecretStore, SecretStore as _};
 use crate::deploy::stored_value::{AwsStoredValues, StoredValues as _};
@@ -80,9 +81,9 @@ pub enum NeonCommand {
 }
 
 /// Neon の API key を環境変数から読む (`.env` は読まない)
-pub fn neon_api_key() -> Result<String> {
-    match std::env::var("NEON_API_KEY") {
-        Ok(key) if !key.is_empty() => Ok(key),
+pub fn neon_api_key(cli: &CliEnv) -> Result<String> {
+    match cli.var("NEON_API_KEY") {
+        Some(key) if !key.is_empty() => Ok(key.to_string()),
         _ => bail!(
             "環境変数 NEON_API_KEY が未設定です。Neon の API key を環境変数で\
              渡してください (.env は読みません)。"
@@ -209,7 +210,7 @@ pub trait UrlStore {
 }
 
 struct AwsUrlStore<'a> {
-    sdk: &'a aws_config::SdkConfig,
+    sdk: &'a crate::aws_util::Sdk,
 }
 
 impl UrlStore for AwsUrlStore<'_> {
@@ -384,40 +385,40 @@ async fn read_stored_url(store: &impl UrlStore, context: &Context) -> Result<Opt
     }
 }
 
-pub async fn run(command: NeonCommand, sink: &mut dyn Sink) -> Result<()> {
-    let make_api: ApiFactory = &|| NeonApi::new(&neon_api_key()?);
+pub async fn run(cli: &CliEnv, command: NeonCommand, sink: &mut dyn Sink) -> Result<()> {
+    let make_api: ApiFactory = &|| NeonApi::new(&neon_api_key(cli)?);
     match command {
         NeonCommand::Context(stage) => {
-            let (context, _) = crate::context::load_context_read_only(&stage.stage)?;
+            let (context, _) = crate::context::load_context_read_only(cli, &stage.stage)?;
             let neon = neon_context(&context)?;
             let dump = mask_secret_values(&serde_json::to_value(neon)?);
             sink.print(&pyrepr::pformat(&dump));
             Ok(())
         }
         NeonCommand::Status(stage) => {
-            let (context, _) = crate::context::load_context_read_only(&stage.stage)?;
+            let (context, _) = crate::context::load_context_read_only(cli, &stage.stage)?;
             let neon = neon_context(&context)?;
             status(&make_api()?, neon, &stage.stage, sink).await
         }
         NeonCommand::Create(stage) => {
-            let (context, _) = crate::context::load_context(&stage.stage)?;
+            let (context, _) = crate::context::load_context(cli, &stage.stage)?;
             let neon = neon_context(&context)?;
             Neon::new(&make_api()?, neon).create(sink).await?;
             sink.success("New branch was created");
             Ok(())
         }
         NeonCommand::ResetDatabase(stage) => {
-            let (context, _) = crate::context::load_context(&stage.stage)?;
+            let (context, _) = crate::context::load_context(cli, &stage.stage)?;
             let neon = neon_context(&context)?;
             Neon::new(&make_api()?, neon).reset_database(sink).await?;
             sink.success("Reset database");
             Ok(())
         }
         NeonCommand::BranchOut { stage, base_stage } => {
-            let (context, _) = crate::context::load_context(&stage.stage)?;
+            let (context, _) = crate::context::load_context(cli, &stage.stage)?;
             let neon = neon_context(&context)?;
             let api = make_api()?;
-            let (base_context, _) = crate::context::load_context(&base_stage)?;
+            let (base_context, _) = crate::context::load_context(cli, &base_stage)?;
             let base = neon_context(&base_context)?;
             branch_out(&api, neon, base, sink).await
         }
@@ -430,13 +431,13 @@ pub async fn run(command: NeonCommand, sink: &mut dyn Sink) -> Result<()> {
             if !prompt.confirm(&text, false)? {
                 bail!("Aborted!");
             }
-            let (context, _) = crate::context::load_context(&stage.stage)?;
+            let (context, _) = crate::context::load_context(cli, &stage.stage)?;
             let neon = neon_context(&context)?;
             delete(&make_api()?, neon, &prompt, sink).await
         }
         NeonCommand::StoreUrl { stage, key, force } => {
-            let (context, _) = crate::context::load_context(&stage.stage)?;
-            let sdk = crate::aws_util::load_sdk().await;
+            let (context, _) = crate::context::load_context(cli, &stage.stage)?;
+            let sdk = cli.sdk().await.clone();
             let store = AwsUrlStore { sdk: &sdk };
             store_url(
                 &store,
@@ -450,8 +451,8 @@ pub async fn run(command: NeonCommand, sink: &mut dyn Sink) -> Result<()> {
             .await
         }
         NeonCommand::Url { stage, live } => {
-            let (context, _) = crate::context::load_context_read_only(&stage.stage)?;
-            let sdk = crate::aws_util::load_sdk().await;
+            let (context, _) = crate::context::load_context_read_only(cli, &stage.stage)?;
+            let sdk = cli.sdk().await.clone();
             let store = AwsUrlStore { sdk: &sdk };
             url(&store, &context, live, make_api, sink).await
         }

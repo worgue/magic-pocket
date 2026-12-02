@@ -5,12 +5,12 @@
 use std::time::Duration;
 
 use anyhow::{bail, Context as _, Result};
-use aws_config::SdkConfig;
 use aws_sdk_iam::Client;
 use magic_pocket_settings::context::Context;
 use serde_json::Value as Json;
 
-use crate::aws_util::{has_code, regional_config, sdk_error};
+use crate::aws_util::{has_code, sdk_error, Sdk};
+use crate::cli_env::CliEnv;
 use crate::stack::roles::{stage_role_specs, trusts_service, RoleSpec};
 
 /// IAM role の伝播待ち (作成直後に使うと AssumeRole / PassRole が失敗する)
@@ -162,12 +162,12 @@ pub async fn verify_role(iam: &Client, spec: &RoleSpec) -> Result<String> {
 
 /// external_roles の role がすべて存在し pocket の service を信頼しているかを、deploy の
 /// 変更前に検査する (policy の中身は見ない)
-pub async fn verify_stage_roles(sdk: &SdkConfig, ctx: &Context) -> Result<()> {
+pub async fn verify_stage_roles(cli: &CliEnv, sdk: &Sdk, ctx: &Context) -> Result<()> {
     let Some(general) = ctx.general.as_ref().filter(|_| ctx.external_roles) else {
         return Ok(());
     };
-    let config = regional_config(sdk, &general.region);
-    let identity = aws_sdk_sts::Client::new(&config)
+    let identity = sdk
+        .client::<aws_sdk_sts::Client>(&general.region)
         .get_caller_identity()
         .send()
         .await
@@ -175,8 +175,10 @@ pub async fn verify_stage_roles(sdk: &SdkConfig, ctx: &Context) -> Result<()> {
     let account_id = identity
         .account()
         .context("sts get_caller_identity が account を返しませんでした")?;
-    let boundary_env = std::env::var("CODEBUILD_PERMISSIONS_BOUNDARY").ok();
-    let iam = Client::new(&config);
+    let boundary_env = cli
+        .var("CODEBUILD_PERMISSIONS_BOUNDARY")
+        .map(str::to_string);
+    let iam = sdk.client::<Client>(&general.region);
     for spec in stage_role_specs(ctx, account_id, boundary_env.as_deref())? {
         verify_role(&iam, &spec).await?;
     }

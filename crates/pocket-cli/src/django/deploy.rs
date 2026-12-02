@@ -16,7 +16,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{bail, Context as _, Result};
-use aws_config::SdkConfig;
 use magic_pocket_settings::context::{Context, GeneralContext};
 use magic_pocket_settings::model::{PublishMode, StorageStore};
 
@@ -25,7 +24,8 @@ use super::storage::{
     ResolvedStorage, StorageOptions, FILE_SYSTEM_STORAGE, S3_BOTO3_STORAGE,
 };
 use super::{manage, management_command_handler, payload, python_command, AwsManage};
-use crate::aws_util::regional_config;
+use crate::aws_util::Sdk;
+use crate::cli_env::CliEnv;
 use crate::context::load_context;
 use crate::deploy::interaction::{Interaction, Prompt};
 use crate::deploy::pipeline::BeforeLambdaUpdate;
@@ -44,16 +44,16 @@ pub const REMOVED_SKIP_CHECK_EXISTING: &str = "--skip-check-existing は 0.6.0 �
 ///
 /// Python 版の storage の解決は stage があっても general の django_fallback と
 /// s3_fallback_bucket_name をここから取る (stage の上書きは見ない)
-fn general_context() -> Result<GeneralContext> {
-    let toml = magic_pocket_rs::config::find_toml_path()?;
+fn general_context(cli: &CliEnv) -> Result<GeneralContext> {
+    let toml = crate::context::find_toml_path(cli)?;
     Ok(magic_pocket_settings::Settings::load_general_context(
         &toml,
     )?)
 }
 
 /// deploy / promote の後処理で、staticfiles を deploystatic しない理由の案内
-fn skip_message(context: &Context, stage: &str) -> Result<Option<String>> {
-    let env = env_container();
+fn skip_message(cli: &CliEnv, context: &Context, stage: &str) -> Result<Option<String>> {
+    let env = env_container(cli);
     if storage::staticfiles_publish_mode(context, env.as_deref())? == PublishMode::Command {
         return Ok(Some(format!(
             "staticfiles is publish = \"command\": skipping deploystatic. \
@@ -84,8 +84,8 @@ pub fn object_hash_deploystatic_error(stage: &str) -> String {
 ///
 /// publish = "command"・object_hash・staticfiles が無い / S3 でない・`[s3]` が無い stage は
 /// `false` (deploy の後の処理に任せる)
-pub fn eligible_before_lambda_update(context: &Context) -> Result<bool> {
-    let env = env_container();
+pub fn eligible_before_lambda_update(cli: &CliEnv, context: &Context) -> Result<bool> {
+    let env = env_container(cli);
     if storage::staticfiles_publish_mode(context, env.as_deref())? == PublishMode::Command
         || storage::staticfiles_object_hash(context, env.as_deref())?
     {
@@ -103,29 +103,39 @@ pub fn eligible_before_lambda_update(context: &Context) -> Result<bool> {
 /// Lambda が新しい版の URL を出し始めた後に upload すると、その間に読まれたファイルは
 /// upload 前の内容が新しい URL のキャッシュに入る。collectstatic の失敗も Lambda を
 /// 更新する前に分かる。確認に No と答えても `handled` にする (deploy の後に聞き直さない)
-pub struct StaticBeforeLambda {
-    pub sdk: SdkConfig,
+pub struct StaticBeforeLambda<'a> {
+    pub cli: &'a CliEnv,
+    pub sdk: Sdk,
     pub stage: String,
     pub prompt: Interaction,
     pub handled: bool,
 }
 
-impl BeforeLambdaUpdate for StaticBeforeLambda {
+impl BeforeLambdaUpdate for StaticBeforeLambda<'_> {
     async fn before_lambda_update(&mut self, sink: &mut dyn Sink) -> Result<()> {
-        let (context, toml_dir) = load_context(&self.stage)?;
-        if !eligible_before_lambda_update(&context)? {
+        let cli = self.cli;
+        let (context, toml_dir) = load_context(cli, &self.stage)?;
+        if !eligible_before_lambda_update(cli, &context)? {
             return Ok(());
         }
         let s3 = context.s3.as_ref().expect("eligible なら [s3] がある");
-        let client = aws_sdk_s3::Client::new(&regional_config(&self.sdk, &s3.region));
+        let client = self.sdk.client::<aws_sdk_s3::Client>(&s3.region);
         if !bucket_exists(&client, &s3.bucket_name).await? {
             return Ok(());
         }
         if self.prompt.confirm("deploystatic?", true)? {
-            let link = storage::staticfiles_link(&context, env_container().as_deref())?;
-            collectstatic_locally(&context, &toml_dir, &self.stage, link, sink)?;
-            upload_collected_staticfiles(&self.sdk, &context, &toml_dir, &self.stage, false, sink)
-                .await?;
+            let link = storage::staticfiles_link(&context, env_container(cli).as_deref())?;
+            collectstatic_locally(cli, &context, &toml_dir, &self.stage, link, sink)?;
+            upload_collected_staticfiles(
+                cli,
+                &self.sdk,
+                &context,
+                &toml_dir,
+                &self.stage,
+                false,
+                sink,
+            )
+            .await?;
         }
         self.handled = true;
         Ok(())
@@ -143,15 +153,16 @@ pub struct DjangoDeployArgs {
 }
 
 /// `django deploy` / `promote` (Python の `deploy` / `promote` + `_django_post_deploy`)
-pub async fn deploy(args: DjangoDeployArgs, sink: &mut dyn Sink) -> Result<()> {
+pub async fn deploy(cli: &CliEnv, args: DjangoDeployArgs, sink: &mut dyn Sink) -> Result<()> {
     if args.skip_check_existing {
         bail!("{REMOVED_SKIP_CHECK_EXISTING}");
     }
-    let sdk = crate::aws_util::load_sdk().await;
+    let sdk = cli.sdk().await.clone();
     let prompt = Interaction {
         assume_yes: args.yes,
     };
     let mut hook = StaticBeforeLambda {
+        cli,
         sdk: sdk.clone(),
         stage: args.stage.clone(),
         prompt: Interaction {
@@ -160,6 +171,7 @@ pub async fn deploy(args: DjangoDeployArgs, sink: &mut dyn Sink) -> Result<()> {
         handled: false,
     };
     crate::deploy::run::run_with_hook(
+        cli,
         DeployArgs {
             stage: args.stage.clone(),
             promote: args.promote,
@@ -171,7 +183,7 @@ pub async fn deploy(args: DjangoDeployArgs, sink: &mut dyn Sink) -> Result<()> {
     )
     .await?;
     post_deploy(
-        &sdk,
+        cli,
         &args.stage,
         &prompt,
         args.openpath.as_deref(),
@@ -187,7 +199,7 @@ pub async fn deploy(args: DjangoDeployArgs, sink: &mut dyn Sink) -> Result<()> {
 /// `static_handled` は Lambda の更新の前に deploystatic を済ませたことを表し、ここでは
 /// 繰り返さない。`skip_migrate` は migrate を確認ごと省く
 pub async fn post_deploy(
-    sdk: &SdkConfig,
+    cli: &CliEnv,
     stage: &str,
     prompt: &Interaction,
     openpath: Option<&str>,
@@ -195,21 +207,22 @@ pub async fn post_deploy(
     static_handled: bool,
     sink: &mut dyn Sink,
 ) -> Result<()> {
-    let (context, toml_dir) = load_context(stage)?;
+    let sdk = cli.sdk().await;
+    let (context, toml_dir) = load_context(cli, stage)?;
     if static_handled {
-    } else if let Some(message) = skip_message(&context, stage)? {
+    } else if let Some(message) = skip_message(cli, &context, stage)? {
         sink.info(&message);
     } else if prompt.confirm("deploystatic?", true)? {
-        let link = storage::staticfiles_link(&context, env_container().as_deref())?;
-        collectstatic_locally(&context, &toml_dir, stage, link, sink)?;
-        upload_collected_staticfiles(sdk, &context, &toml_dir, stage, false, sink).await?;
+        let link = storage::staticfiles_link(&context, env_container(cli).as_deref())?;
+        collectstatic_locally(cli, &context, &toml_dir, stage, link, sink)?;
+        upload_collected_staticfiles(cli, sdk, &context, &toml_dir, stage, false, sink).await?;
     }
     if skip_migrate {
         sink.info("--skip-migrate: migrate をスキップしました。");
     } else if prompt.confirm("migrate?", true)? {
         // handler の解決は migrate の実行が決まってから (management handler の無い stage で
         // deploy の成功後に止まり、URL の表示へ届かないのを防ぐ)
-        let handler = management_command_handler(&context, sink)?;
+        let handler = management_command_handler(cli, &context, sink)?;
         let api = AwsManage::new(sdk, &handler.region);
         manage(
             &api,
@@ -235,16 +248,16 @@ pub async fn post_deploy(
 /// container の `DEPLOY_HASH` を渡し、settings.py の STATIC_URL を deploy 後と同じ値にする
 /// (pocket の system check が Lambda の更新前の collectstatic で効くように)
 pub fn collectstatic_env(
+    cli: &CliEnv,
     context: &Context,
     backend: &str,
     location: &Path,
-    parent: impl Fn(&str) -> Option<String>,
 ) -> Result<Vec<(String, String)>> {
     for name in [
         "POCKET_STATICFILES_BACKEND_OVERRIDE",
         "POCKET_STATICFILES_LOCATION_OVERRIDE",
     ] {
-        if parent(name).is_some_and(|v| !v.is_empty()) {
+        if cli.var(name).is_some_and(|v| !v.is_empty()) {
             bail!("{name} is already set");
         }
     }
@@ -258,7 +271,7 @@ pub fn collectstatic_env(
             location.to_string_lossy().into_owned(),
         ),
     ];
-    let container = storage::resolve_django_container(context, env_container().as_deref())?;
+    let container = storage::resolve_django_container(context, env_container(cli).as_deref())?;
     if let Some(hash) = container
         .and_then(|c| c.envs.get("DEPLOY_HASH"))
         .filter(|h| !h.is_empty())
@@ -269,8 +282,8 @@ pub fn collectstatic_env(
 }
 
 /// collectstatic を実行するディレクトリ (django の `project_dir`、無ければ pocket.toml の場所)
-fn django_dir(context: &Context, toml_dir: &Path) -> Result<PathBuf> {
-    let container = storage::resolve_django_container(context, env_container().as_deref())?;
+fn django_dir(cli: &CliEnv, context: &Context, toml_dir: &Path) -> Result<PathBuf> {
+    let container = storage::resolve_django_container(context, env_container(cli).as_deref())?;
     Ok(
         match container
             .and_then(|c| c.django.as_ref())
@@ -284,14 +297,15 @@ fn django_dir(context: &Context, toml_dir: &Path) -> Result<PathBuf> {
 
 /// ローカルで collectstatic する (Python の `collectstatic_locally`)
 pub fn collectstatic_locally(
+    cli: &CliEnv,
     context: &Context,
     toml_dir: &Path,
     stage: &str,
     link: bool,
     sink: &mut dyn Sink,
 ) -> Result<()> {
-    let general = general_context()?;
-    let storages = get_storages(&general, Some(context), env_container().as_deref())?;
+    let general = general_context(cli)?;
+    let storages = get_storages(&general, Some(context), env_container(cli).as_deref())?;
     let local = local_static_build(&storages, toml_dir, stage)?;
     if link {
         // link のときは出力先を毎回作り直す。link でない実体が混ざると collectstatic が
@@ -300,9 +314,7 @@ pub fn collectstatic_locally(
         let _ = std::fs::remove_dir_all(&local.location);
     }
     sink.info(&format!("collectstatic to {}...", local.location.display()));
-    let env = collectstatic_env(context, local.backend, &local.location, |name| {
-        std::env::var(name).ok()
-    })?;
+    let env = collectstatic_env(cli, context, local.backend, &local.location)?;
     let mut args = vec!["manage.py", "collectstatic", "--noinput"];
     if link {
         args.push("--link");
@@ -313,7 +325,7 @@ pub fn collectstatic_locally(
     let display = command_line(&command, &args);
     let status = command
         .args(&args)
-        .current_dir(django_dir(context, toml_dir)?)
+        .current_dir(django_dir(cli, context, toml_dir)?)
         .envs(env)
         .status()
         .with_context(|| format!("{display} を起動できません"))?;
@@ -346,15 +358,16 @@ fn print_sync_summary(result: &SyncResult, delete: bool, prefix: &str, sink: &mu
 /// collectstatic の出力を staticfiles の S3 の置き場に同期する (Python の
 /// `upload_collected_staticfiles`)
 pub async fn upload_collected_staticfiles(
-    sdk: &SdkConfig,
+    cli: &CliEnv,
+    sdk: &Sdk,
     context: &Context,
     toml_dir: &Path,
     stage: &str,
     delete: bool,
     sink: &mut dyn Sink,
 ) -> Result<()> {
-    let general = general_context()?;
-    let env = env_container();
+    let general = general_context(cli)?;
+    let env = env_container(cli);
     let place = static_storage_s3_place(&general, context, env.as_deref())?;
     let storages = get_storages(&general, Some(context), env.as_deref())?;
     let local = local_static_build(&storages, toml_dir, stage)?;
@@ -367,7 +380,7 @@ pub async fn upload_collected_staticfiles(
             local.location.display()
         );
     }
-    let client = aws_sdk_s3::Client::new(&regional_config(sdk, &place.region));
+    let client = sdk.client::<aws_sdk_s3::Client>(&place.region);
     let options = SyncOptions {
         delete,
         refuse_empty_delete: true,
@@ -389,25 +402,26 @@ pub async fn upload_collected_staticfiles(
 
 /// `django deploystatic`
 pub async fn deploystatic(
+    cli: &CliEnv,
     stage: &str,
     skip_collectstatic: bool,
     delete: bool,
     link: Option<bool>,
     sink: &mut dyn Sink,
 ) -> Result<()> {
-    let sdk = crate::aws_util::load_sdk().await;
-    let (context, toml_dir) = load_context(stage)?;
-    if storage::staticfiles_object_hash(&context, env_container().as_deref())? {
+    let sdk = cli.sdk().await.clone();
+    let (context, toml_dir) = load_context(cli, stage)?;
+    if storage::staticfiles_object_hash(&context, env_container(cli).as_deref())? {
         bail!("{}", object_hash_deploystatic_error(stage));
     }
     let link = match link {
         Some(link) => link,
-        None => storage::staticfiles_link(&context, env_container().as_deref())?,
+        None => storage::staticfiles_link(&context, env_container(cli).as_deref())?,
     };
     if !skip_collectstatic {
-        collectstatic_locally(&context, &toml_dir, stage, link, sink)?;
+        collectstatic_locally(cli, &context, &toml_dir, stage, link, sink)?;
     }
-    upload_collected_staticfiles(&sdk, &context, &toml_dir, stage, delete, sink).await
+    upload_collected_staticfiles(cli, &sdk, &context, &toml_dir, stage, delete, sink).await
 }
 
 fn find_storage<'s>(
@@ -449,21 +463,25 @@ pub fn upload_endpoints(
 /// `django storage upload <storage>`: stage 無しの FileSystemStorage を stage の
 /// S3Boto3Storage に同期する
 pub async fn storage_upload(
+    cli: &CliEnv,
     stage: &str,
     name: &str,
     delete: bool,
     dryrun: bool,
     sink: &mut dyn Sink,
 ) -> Result<()> {
-    let sdk = crate::aws_util::load_sdk().await;
-    let (context, _toml_dir) = load_context(stage)?;
-    let general = general_context()?;
-    let env = env_container();
+    let sdk = cli.sdk().await.clone();
+    let (context, _toml_dir) = load_context(cli, stage)?;
+    let general = general_context(cli)?;
+    let env = env_container(cli);
     // 元は stage 無し (Python の `get_storages()` と同じく POCKET_STAGE があればその stage)
-    let pocket_stage = std::env::var("POCKET_STAGE").ok().filter(|s| !s.is_empty());
+    let pocket_stage = cli
+        .var("POCKET_STAGE")
+        .map(str::to_string)
+        .filter(|s| !s.is_empty());
     let from_context = match pocket_stage.as_deref() {
         Some(s) if s == stage => Some(context.clone()),
-        Some(s) => Some(load_context(s)?.0),
+        Some(s) => Some(load_context(cli, s)?.0),
         None => None,
     };
     let from = get_storages(&general, from_context.as_ref(), env.as_deref())?;
@@ -473,7 +491,7 @@ pub async fn storage_upload(
         "{from_location} -> s3://{}/{}",
         place.bucket_name, place.location
     ));
-    let client = aws_sdk_s3::Client::new(&regional_config(&sdk, &place.region));
+    let client = sdk.client::<aws_sdk_s3::Client>(&place.region);
     let options = SyncOptions {
         delete,
         refuse_empty_delete: true,
@@ -499,11 +517,11 @@ pub async fn storage_upload(
 /// 非表示の `django storages`: Python の `get_storages(stage=…)` のうち BACKEND・bucket_name・
 /// location を JSON で出す (Python 版との照合テスト用)。`stage` が無ければ `get_storages()`
 /// (stage 無し = general の django_fallback)
-pub fn print_storages(stage: Option<&str>) -> Result<()> {
-    let env = env_container();
-    let general = general_context()?;
+pub fn print_storages(cli: &CliEnv, stage: Option<&str>) -> Result<()> {
+    let env = env_container(cli);
+    let general = general_context(cli)?;
     let context = match stage {
-        Some(stage) => Some(crate::context::load_context_read_only(stage)?.0),
+        Some(stage) => Some(crate::context::load_context_read_only(cli, stage)?.0),
         None => None,
     };
     let value = storages_json(&general, context.as_ref(), env.as_deref())?;
@@ -527,12 +545,14 @@ fn storages_json(
 mod tests {
     use super::*;
     use crate::stack::testing::vector_context;
+    use crate::testing::{cli_env, mock_sdk};
 
     #[test]
     fn test_collectstatic_env_refuses_existing_override() {
         let ctx = vector_context("toml_vectors/context_full.dev");
         let location = Path::new("/prj/pocket_cache/static_build/dev");
-        let env = collectstatic_env(&ctx, "B", location, |_| None).expect("env");
+        let cli = |vars: &[(&str, &str)]| cli_env(Path::new("/prj"), vars, mock_sdk(&[]));
+        let env = collectstatic_env(&cli(&[]), &ctx, "B", location).expect("env");
         assert_eq!(
             env[..2],
             [
@@ -546,16 +566,18 @@ mod tests {
                 ),
             ]
         );
-        let error = collectstatic_env(&ctx, "B", location, |name| {
-            (name == "POCKET_STATICFILES_LOCATION_OVERRIDE").then(|| "x".to_string())
-        })
-        .expect_err("既にある");
+        let set = cli(&[("POCKET_STATICFILES_LOCATION_OVERRIDE", "x")]);
+        let error = collectstatic_env(&set, &ctx, "B", location).expect_err("既にある");
         assert_eq!(
             error.to_string(),
             "POCKET_STATICFILES_LOCATION_OVERRIDE is already set"
         );
         // 空の値は無いのと同じ (Python の真偽判定)
-        assert!(collectstatic_env(&ctx, "B", location, |_| Some(String::new())).is_ok());
+        let empty = cli(&[
+            ("POCKET_STATICFILES_BACKEND_OVERRIDE", ""),
+            ("POCKET_STATICFILES_LOCATION_OVERRIDE", ""),
+        ]);
+        assert!(collectstatic_env(&empty, &ctx, "B", location).is_ok());
     }
 
     fn storages(

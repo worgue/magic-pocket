@@ -5,13 +5,12 @@
 //! Python 版と同じで、どちらの CLI が書いた state も相互に読める
 
 use anyhow::{bail, Context as _, Result};
-use aws_config::SdkConfig;
 use aws_sdk_s3::primitives::ByteStream;
 use magic_pocket_settings::context::Context;
 use magic_pocket_settings::pyjson;
 use serde_json::{json, Value as Json};
 
-use crate::aws_util::{has_code, regional_config, sdk_error};
+use crate::aws_util::{has_code, sdk_error, Sdk};
 use crate::stack::roles;
 
 const STATE_KEY: &str = "resources.json";
@@ -62,7 +61,7 @@ pub struct StateStore {
 }
 
 impl StateStore {
-    pub fn new(sdk: &SdkConfig, ctx: &Context) -> Result<Self> {
+    pub fn new(sdk: &Sdk, ctx: &Context) -> Result<Self> {
         let general = ctx
             .general
             .as_ref()
@@ -70,7 +69,7 @@ impl StateStore {
         let bucket_name =
             roles::state_bucket_name(ctx).context("general context is not configured")?;
         Ok(Self {
-            client: aws_sdk_s3::Client::new(&regional_config(sdk, &general.region)),
+            client: sdk.client::<aws_sdk_s3::Client>(&general.region),
             bucket_name,
             region: general.region.clone(),
         })

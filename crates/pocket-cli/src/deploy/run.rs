@@ -5,7 +5,6 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use anyhow::{bail, Context as _, Result};
-use aws_config::SdkConfig;
 use magic_pocket_settings::context::{CloudFrontContext, Context};
 use magic_pocket_settings::types::OrderedMap;
 use serde_json::Value as Json;
@@ -26,7 +25,8 @@ use super::stored_value::AwsStoredValues;
 use super::upload::Uploader;
 use super::vpc::AwsVpcNetwork;
 use super::{dsql, efs::AwsEfs, lambda};
-use crate::aws_util::regional_config;
+use crate::aws_util::Sdk;
+use crate::cli_env::CliEnv;
 use crate::context::load_context;
 use crate::image_build::context_files::world_read_warning_summary;
 use crate::stack::cloudfront as cf_stack;
@@ -47,8 +47,8 @@ pub struct DeployArgs {
 }
 
 /// Context を読む。昇格のときは全 container に commit hash を入れる
-fn load(stage: &str, promote: Option<&str>) -> Result<(Context, PathBuf)> {
-    let (mut ctx, toml_dir) = load_context(stage)?;
+fn load(cli: &CliEnv, stage: &str, promote: Option<&str>) -> Result<(Context, PathBuf)> {
+    let (mut ctx, toml_dir) = load_context(cli, stage)?;
     if let Some(hash) = promote {
         let mut containers = OrderedMap::default();
         for (name, container) in ctx.container.iter() {
@@ -61,22 +61,24 @@ fn load(stage: &str, promote: Option<&str>) -> Result<(Context, PathBuf)> {
     Ok((ctx, toml_dir))
 }
 
-pub async fn run(args: DeployArgs) -> Result<()> {
-    run_with_hook(args, &mut pipeline::NoHook).await
+pub async fn run(cli: &CliEnv, args: DeployArgs) -> Result<()> {
+    run_with_hook(cli, args, &mut pipeline::NoHook).await
 }
 
 /// [`run`] に、Lambda の更新の直前に呼ぶ処理を足したもの (`pocket django deploy`)
 pub async fn run_with_hook(
+    cli: &CliEnv,
     args: DeployArgs,
     hook: &mut impl pipeline::BeforeLambdaUpdate,
 ) -> Result<()> {
-    let sdk = crate::aws_util::load_sdk().await;
+    let sdk = cli.sdk().await.clone();
     crate::image_build::check_aws_credentials(&sdk).await?;
-    let (ctx, toml_dir) = load(&args.stage, args.promote.as_deref())?;
+    let (ctx, toml_dir) = load(cli, &args.stage, args.promote.as_deref())?;
     if args.promote.is_some() && ctx.container.is_empty() {
         bail!("container がこの stage に設定されていません。");
     }
     let mut ops = AwsOps {
+        cli,
         state: StateStore::new(&sdk, &ctx)?,
         sdk,
         ctx,
@@ -96,8 +98,9 @@ pub async fn run_with_hook(
 }
 
 /// AWS に繋いだ [`Ops`]
-struct AwsOps {
-    sdk: SdkConfig,
+struct AwsOps<'e> {
+    cli: &'e CliEnv,
+    sdk: Sdk,
     ctx: Context,
     toml_dir: PathBuf,
     stage: String,
@@ -109,9 +112,9 @@ struct AwsOps {
     uploaded: BTreeSet<(String, String)>,
 }
 
-impl AwsOps {
+impl AwsOps<'_> {
     fn reload(&self) -> impl FnOnce() -> Result<Context> + '_ {
-        || Ok(load(&self.stage, self.promote.as_deref())?.0)
+        || Ok(load(self.cli, &self.stage, self.promote.as_deref())?.0)
     }
 
     fn edge<'a>(
@@ -168,7 +171,7 @@ impl AwsOps {
             let distribution_id = parts::cloudfront_deploy(&stacks, &aws, &store)
                 .distribution_id(cf)
                 .await?;
-            let client = aws_sdk_s3::Client::new(&regional_config(&self.sdk, &cf.s3_region));
+            let client = self.sdk.client::<aws_sdk_s3::Client>(&cf.s3_region);
             let uploader = Uploader {
                 sdk: &self.sdk,
                 client: &client,
@@ -191,7 +194,7 @@ impl AwsOps {
             if cf.managed_assets.as_deref().is_none_or(str::is_empty) {
                 continue;
             }
-            let client = aws_sdk_s3::Client::new(&regional_config(&self.sdk, &cf.s3_region));
+            let client = self.sdk.client::<aws_sdk_s3::Client>(&cf.s3_region);
             let uploader = Uploader {
                 sdk: &self.sdk,
                 client: &client,
@@ -215,7 +218,7 @@ impl AwsOps {
 
 /// deploy の後に示す URL。CloudFront (独自ドメイン → 配られたドメイン) を優先し、
 /// 無ければ API Gateway の endpoint (wsgi を優先)
-pub async fn deploy_url(sdk: &SdkConfig, ctx: &Context) -> Result<Option<String>> {
+pub async fn deploy_url(sdk: &Sdk, ctx: &Context) -> Result<Option<String>> {
     let stacks = AwsStacks { sdk };
     for cf in ctx.cloudfront.values() {
         if let Some(domain) = cf.domain.as_deref().filter(|d| !d.is_empty()) {
@@ -291,7 +294,7 @@ pub(crate) fn open_browser(url: &str) {
         .spawn();
 }
 
-impl Ops for AwsOps {
+impl Ops for AwsOps<'_> {
     fn names(&self) -> Vec<&'static str> {
         resources(&self.ctx)
             .iter()
@@ -316,13 +319,13 @@ impl Ops for AwsOps {
                 Ok(())
             }
             Phase::DeployHash => {
-                let env_set = std::env::var("DEPLOY_HASH").is_ok_and(|v| !v.is_empty());
+                let env_set = self.cli.var("DEPLOY_HASH").is_some_and(|v| !v.is_empty());
                 if let Some(message) = deploy_hash_report(&self.ctx, env_set) {
                     sink.info(&message);
                 }
                 Ok(())
             }
-            Phase::VerifyRoles => super::iam::verify_stage_roles(sdk, &self.ctx).await,
+            Phase::VerifyRoles => super::iam::verify_stage_roles(self.cli, sdk, &self.ctx).await,
             Phase::EnsureStateBucket => self.state.ensure_bucket().await,
             Phase::CheckRemovedInbound => {
                 let saved = self.saved("inbound").await?;
@@ -408,7 +411,7 @@ impl Ops for AwsOps {
                     .await
             }
             Resource::Container(c) => {
-                let env = parts::Env::new(sdk, &self.ctx, &self.toml_dir).await?;
+                let env = parts::Env::new(self.cli, sdk, &self.ctx, &self.toml_dir).await?;
                 let aws = env.aws();
                 env.deploy(&aws).deploy_init(c).await
             }
@@ -445,7 +448,7 @@ impl Ops for AwsOps {
                     .map(|cluster| cluster.identifier)
             }
             Resource::Rds(rds) if rds.managed => {
-                let config = regional_config(&self.sdk, &rds.region);
+                let config = self.sdk.signing_config(&rds.region);
                 crate::ec2::security_group_id(&config, &rds.security_group_name).await?
             }
             _ => None,
@@ -494,7 +497,7 @@ impl Ops for AwsOps {
     }
 }
 
-impl AwsOps {
+impl AwsOps<'_> {
     /// リソースを作る (`create`) か更新する
     async fn write(&self, index: usize, create: bool, sink: &mut dyn Sink) -> Result<()> {
         let sdk = &self.sdk;
@@ -540,7 +543,7 @@ impl AwsOps {
                 }
             }
             Resource::S3(s3) => {
-                let client = aws_sdk_s3::Client::new(&regional_config(sdk, &s3.region));
+                let client = sdk.client::<aws_sdk_s3::Client>(&s3.region);
                 let writer = BucketWriter {
                     client: &client,
                     s3,
@@ -583,7 +586,7 @@ impl AwsOps {
             // backup は状態が常に COMPLETED で、deploy 後の確認が毎回適用する
             Resource::Backup(_) => Ok(()),
             Resource::Container(c) => {
-                let env = parts::Env::new(sdk, ctx, &self.toml_dir).await?;
+                let env = parts::Env::new(self.cli, sdk, ctx, &self.toml_dir).await?;
                 let aws = env.aws();
                 let deploy = env.deploy(&aws);
                 match create {
@@ -643,17 +646,17 @@ pub fn deploy_hash_report(ctx: &Context, env_set: bool) -> Option<String> {
 
 /// AWS の ECR に対する [`migrations::Repositories`]
 pub struct AwsRepositories<'a> {
-    pub sdk: &'a SdkConfig,
+    pub sdk: &'a Sdk,
 }
 
 impl migrations::Repositories for AwsRepositories<'_> {
     async fn exists(&self, region: &str, name: &str) -> Result<bool> {
-        let client = aws_sdk_ecr::Client::new(&regional_config(self.sdk, region));
+        let client = self.sdk.client::<aws_sdk_ecr::Client>(region);
         Ok(super::ecr::repository_uri(&client, name).await?.is_some())
     }
 
     async fn delete(&self, region: &str, name: &str) -> Result<()> {
-        let client = aws_sdk_ecr::Client::new(&regional_config(self.sdk, region));
+        let client = self.sdk.client::<aws_sdk_ecr::Client>(region);
         super::ecr::delete_repository(&client, name)
             .await
             .with_context(|| format!("ECR repository {name} を削除できません"))?;

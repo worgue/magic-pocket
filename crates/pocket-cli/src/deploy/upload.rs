@@ -19,16 +19,14 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::{anyhow, bail, Context as _, Result};
-use aws_config::SdkConfig;
 use aws_sdk_s3::config::ProvideCredentials;
-use aws_sdk_s3::primitives::ByteStream;
 use aws_sdk_s3::Client;
 use aws_sigv4::http_request::{sign, SignableBody, SignableRequest, SigningSettings};
 use aws_sigv4::sign::v4;
 use magic_pocket_settings::context::{CloudFrontContext, RouteContext};
 use md5::{Digest, Md5};
 
-use crate::aws_util::sdk_error;
+use crate::aws_util::{sdk_error, Sdk};
 use crate::publisher::content_type_of;
 use crate::status::sink::Sink;
 
@@ -214,7 +212,7 @@ async fn put_object(
             file.display()
         );
     }
-    let body = ByteStream::from_path(file)
+    let body = crate::aws_util::file_body(file)
         .await
         .with_context(|| format!("{} を読めません", file.display()))?;
     client
@@ -330,7 +328,7 @@ pub async fn sync_dir(
 
 /// cloudfront 1 つの bucket への upload
 pub struct Uploader<'a> {
-    pub sdk: &'a SdkConfig,
+    pub sdk: &'a Sdk,
     pub client: &'a Client,
     pub cf: &'a CloudFrontContext,
     /// pocket.toml のあるディレクトリ (相対 path と build コマンドの起点)
@@ -419,7 +417,12 @@ impl Uploader<'_> {
             return Ok(());
         }
         let paths = invalidation_paths(&changed);
-        create_invalidation(self.sdk, distribution_id, &paths).await?;
+        create_invalidation(
+            &self.sdk.signing_config("us-east-1"),
+            distribution_id,
+            &paths,
+        )
+        .await?;
         sink.info(&format!(
             "CloudFront キャッシュ無効化をリクエストしました: {}",
             paths.join(", ")
@@ -522,7 +525,7 @@ fn invalidation_body(paths: &[String], caller_reference: &str) -> String {
 /// CloudFront は global service で、署名の region は us-east-1 固定。endpoint は
 /// `AWS_ENDPOINT_URL` (SDK の設定) があればそれを使う
 pub async fn create_invalidation(
-    sdk: &SdkConfig,
+    sdk: &aws_config::SdkConfig,
     distribution_id: &str,
     paths: &[String],
 ) -> Result<()> {

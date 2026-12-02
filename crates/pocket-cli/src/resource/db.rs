@@ -7,17 +7,18 @@ use magic_pocket_settings::{mask_secret_values, pyjson};
 use serde_json::{json, Value as Json};
 
 use super::{load, pyrepr, DbCommand, Format, S3Command};
-use crate::aws_util::{regional_config, sdk_error};
+use crate::aws_util::sdk_error;
+use crate::cli_env::CliEnv;
 use crate::status::dsql::cluster_status;
 use crate::status::rds::ClusterState;
 use crate::status::report::Evaluator;
 use crate::status::resource::Resource;
 use crate::status::sink::Sink;
 
-pub async fn run_s3(command: S3Command, sink: &mut dyn Sink) -> Result<()> {
+pub async fn run_s3(cli: &CliEnv, command: S3Command, sink: &mut dyn Sink) -> Result<()> {
     match command {
         S3Command::Context(stage) => {
-            let (context, _sdk) = load(&stage.stage).await?;
+            let (context, _sdk) = load(cli, &stage.stage).await?;
             let Some(s3) = context.s3.as_ref() else {
                 bail!("s3 is not configured for this stage");
             };
@@ -25,14 +26,14 @@ pub async fn run_s3(command: S3Command, sink: &mut dyn Sink) -> Result<()> {
             sink.print(&pyrepr::pformat(&dump));
             Ok(())
         }
-        S3Command::Create(stage) => super::write::s3_create(&stage.stage, sink).await,
-        S3Command::Destroy(stage) => super::write::s3_destroy(&stage.stage, sink).await,
+        S3Command::Create(stage) => super::write::s3_create(cli, &stage.stage, sink).await,
+        S3Command::Destroy(stage) => super::write::s3_destroy(cli, &stage.stage, sink).await,
         S3Command::Status(stage) => {
-            let (context, sdk) = load(&stage.stage).await?;
+            let (context, sdk) = load(cli, &stage.stage).await?;
             let Some(s3) = context.s3.as_ref() else {
                 bail!("s3 is not configured for this stage");
             };
-            let client = aws_sdk_s3::Client::new(&regional_config(&sdk, &s3.region));
+            let client = sdk.client::<aws_sdk_s3::Client>(&s3.region);
             match client.head_bucket().bucket(&s3.bucket_name).send().await {
                 Ok(_) => sink.success("Storage found"),
                 Err(e) if e.raw_response().is_some_and(|r| r.status().as_u16() == 404) => {
@@ -49,11 +50,11 @@ pub async fn run_s3(command: S3Command, sink: &mut dyn Sink) -> Result<()> {
     }
 }
 
-pub async fn run_rds(command: DbCommand, sink: &mut dyn Sink) -> Result<()> {
+pub async fn run_rds(cli: &CliEnv, command: DbCommand, sink: &mut dyn Sink) -> Result<()> {
     match command {
-        DbCommand::Destroy(stage) => super::write::rds_destroy(&stage.stage, sink).await,
+        DbCommand::Destroy(stage) => super::write::rds_destroy(cli, &stage.stage, sink).await,
         DbCommand::Status(stage) => {
-            let (context, sdk) = load(&stage.stage).await?;
+            let (context, sdk) = load(cli, &stage.stage).await?;
             let rds = rds_context(context.rds.as_ref())?;
             let mut evaluator = super::evaluator(&context, &sdk);
             let cluster = evaluator.rds_cluster(rds).await?;
@@ -62,7 +63,7 @@ pub async fn run_rds(command: DbCommand, sink: &mut dyn Sink) -> Result<()> {
             Ok(())
         }
         DbCommand::Endpoint { stage, format } => {
-            let (context, sdk) = load(&stage.stage).await?;
+            let (context, sdk) = load(cli, &stage.stage).await?;
             let rds = rds_context(context.rds.as_ref())?;
             let evaluator = super::evaluator(&context, &sdk);
             let cluster = evaluator.rds_cluster(rds).await?;
@@ -71,11 +72,11 @@ pub async fn run_rds(command: DbCommand, sink: &mut dyn Sink) -> Result<()> {
     }
 }
 
-pub async fn run_dsql(command: DbCommand, sink: &mut dyn Sink) -> Result<()> {
+pub async fn run_dsql(cli: &CliEnv, command: DbCommand, sink: &mut dyn Sink) -> Result<()> {
     match command {
-        DbCommand::Destroy(stage) => super::write::dsql_destroy(&stage.stage, sink).await,
+        DbCommand::Destroy(stage) => super::write::dsql_destroy(cli, &stage.stage, sink).await,
         DbCommand::Status(stage) => {
-            let (context, sdk) = load(&stage.stage).await?;
+            let (context, sdk) = load(cli, &stage.stage).await?;
             let dsql = dsql_context(context.dsql.as_ref())?;
             let evaluator = super::evaluator(&context, &sdk);
             let cluster = evaluator.dsql_cluster(dsql).await?;
@@ -88,7 +89,7 @@ pub async fn run_dsql(command: DbCommand, sink: &mut dyn Sink) -> Result<()> {
             Ok(())
         }
         DbCommand::Endpoint { stage, format } => {
-            let (context, sdk) = load(&stage.stage).await?;
+            let (context, sdk) = load(cli, &stage.stage).await?;
             let dsql = dsql_context(context.dsql.as_ref())?;
             let evaluator = super::evaluator(&context, &sdk);
             let identifier = evaluator.dsql_cluster(dsql).await?.map(|(i, _)| i);

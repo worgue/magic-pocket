@@ -3,8 +3,8 @@
 //! 手順の順序と分岐を fake でテストできるよう、CloudFormation の呼び出しを trait の裏に置く。
 
 use anyhow::Result;
-use aws_config::SdkConfig;
 
+use crate::aws_util::Sdk;
 use crate::stack::ops::{
     wait_status, CfnClient, ResourceStatus, StackApi, StackDescription, StackResource, WaitOptions,
 };
@@ -51,7 +51,7 @@ pub async fn wait(
 
 /// AWS に対する [`Stacks`]
 pub struct AwsStacks<'a> {
-    pub sdk: &'a SdkConfig,
+    pub sdk: &'a Sdk,
 }
 
 impl Stacks for AwsStacks<'_> {

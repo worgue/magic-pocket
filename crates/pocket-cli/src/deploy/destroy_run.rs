@@ -2,7 +2,6 @@
 //! AWS の部品につなぐ
 
 use anyhow::{Context as _, Result};
-use aws_config::SdkConfig;
 use magic_pocket_settings::context::{ContainerContext, Context, VpcContext};
 
 use super::backup::{AwsBackup, BackupApi as _, BackupDeploy};
@@ -24,7 +23,8 @@ use super::state::StateStore;
 use super::stored_value::AwsStoredValues;
 use super::vpc::AwsVpcNetwork;
 use super::{dsql, s3};
-use crate::aws_util::{has_code, regional_config, sdk_error};
+use crate::aws_util::{has_code, sdk_error, Sdk};
+use crate::cli_env::CliEnv;
 use crate::context::load_context;
 use crate::image_build::codebuild::Names;
 use crate::stack::cloudfront as cf_stack;
@@ -42,10 +42,10 @@ pub struct DestroyArgs {
     pub yes: bool,
 }
 
-pub async fn run(args: DestroyArgs) -> Result<()> {
-    let sdk = crate::aws_util::load_sdk().await;
+pub async fn run(cli: &CliEnv, args: DestroyArgs) -> Result<()> {
+    let sdk = cli.sdk().await.clone();
     crate::image_build::check_aws_credentials(&sdk).await?;
-    let (ctx, _) = load_context(&args.stage)?;
+    let (ctx, _) = load_context(cli, &args.stage)?;
     let prompt = Interaction {
         assume_yes: args.yes,
     };
@@ -77,14 +77,15 @@ pub async fn run(args: DestroyArgs) -> Result<()> {
 ///
 /// `container` を指定すると、その container だけを消す ([`destroy_one_container`])
 pub async fn destroy_containers(
+    cli: &CliEnv,
     stage: &str,
     container: Option<&str>,
     with_secrets: bool,
     yes: bool,
     sink: &mut dyn Sink,
 ) -> Result<()> {
-    let sdk = crate::aws_util::load_sdk().await;
-    let (ctx, _) = load_context(stage)?;
+    let sdk = cli.sdk().await.clone();
+    let (ctx, _) = load_context(cli, stage)?;
     if ctx.container.is_empty() {
         sink.warning("container is not configured for this stage");
         return Ok(());
@@ -130,7 +131,7 @@ pub async fn destroy_containers(
 }
 
 struct AwsDestroy {
-    sdk: SdkConfig,
+    sdk: Sdk,
     ctx: Context,
     prompt: Interaction,
 }
@@ -215,8 +216,10 @@ impl AwsDestroy {
             return Ok(false);
         }
         let names = self.codebuild_names()?;
-        let config = regional_config(&self.sdk, self.general_region()?);
-        let response = aws_sdk_codebuild::Client::new(&config)
+        let region = self.general_region()?;
+        let response = self
+            .sdk
+            .client::<aws_sdk_codebuild::Client>(region)
             .batch_get_projects()
             .names(&names.project)
             .send()
@@ -225,7 +228,7 @@ impl AwsDestroy {
         if !response.projects().is_empty() {
             return Ok(true);
         }
-        let iam = aws_sdk_iam::Client::new(&config);
+        let iam = self.sdk.client::<aws_sdk_iam::Client>(region);
         Ok(self.role_exists(&iam, &names.role).await?
             || self.role_exists(&iam, &names.legacy_role).await?)
     }
@@ -317,14 +320,14 @@ impl AwsDestroy {
             });
         }
         if let Some(context) = ctx.s3.as_ref() {
-            let client = aws_sdk_s3::Client::new(&regional_config(sdk, &context.region));
+            let client = sdk.client::<aws_sdk_s3::Client>(&context.region);
             facts.s3 = s3::bucket_exists(&client, &context.bucket_name).await?;
         }
         Ok(facts)
     }
 
     async fn delete_log_group(&self, region: &str, name: &str) -> Result<bool> {
-        let client = aws_sdk_cloudwatchlogs::Client::new(&regional_config(&self.sdk, region));
+        let client = self.sdk.client::<aws_sdk_cloudwatchlogs::Client>(region);
         match client.delete_log_group().log_group_name(name).send().await {
             Ok(_) => Ok(true),
             Err(e) if has_code(&e, &["ResourceNotFoundException"]) => Ok(false),
@@ -437,8 +440,8 @@ impl AwsDestroy {
             return Ok(());
         };
         let slug = format!("{}-{}", self.ctx.stage, self.ctx.project_name);
-        let config = regional_config(&self.sdk, &vpc.region);
-        aws_sdk_resourcegroupstagging::Client::new(&config)
+        self.sdk
+            .client::<aws_sdk_resourcegroupstagging::Client>(&vpc.region)
             .untag_resources()
             .resource_arn_list(arn)
             .tag_keys(format!("pocket:consumer:{slug}"))
@@ -517,7 +520,7 @@ fn is_access_denied(error: &anyhow::Error) -> bool {
 
 /// AWS Backup の recovery point (pocket が管理する vault の分だけ)
 struct AwsRecoveryPoints<'a> {
-    sdk: &'a SdkConfig,
+    sdk: &'a Sdk,
     region: &'a str,
     vault_name: &'a str,
     /// 今ある cluster の ARN (消えた cluster の分は引けない)
@@ -526,7 +529,7 @@ struct AwsRecoveryPoints<'a> {
 
 impl RecoveryPoints for AwsRecoveryPoints<'_> {
     async fn list(&self) -> Result<Option<Vec<String>>> {
-        let client = aws_sdk_backup::Client::new(&regional_config(self.sdk, self.region));
+        let client = self.sdk.client::<aws_sdk_backup::Client>(self.region);
         let mut arns = Vec::new();
         for resource_arn in &self.resource_arns {
             let mut pages = client
@@ -553,7 +556,8 @@ impl RecoveryPoints for AwsRecoveryPoints<'_> {
     }
 
     async fn delete(&self, arn: &str) -> Result<()> {
-        aws_sdk_backup::Client::new(&regional_config(self.sdk, self.region))
+        self.sdk
+            .client::<aws_sdk_backup::Client>(self.region)
             .delete_recovery_point()
             .backup_vault_name(self.vault_name)
             .recovery_point_arn(arn)
@@ -669,8 +673,8 @@ impl DestroyOps for AwsDestroy {
                 }
                 sink.log("Destroying CodeBuild resources...");
                 let names = self.codebuild_names()?;
-                let config = regional_config(sdk, self.general_region()?);
-                let codebuild = aws_sdk_codebuild::Client::new(&config);
+                let region = self.general_region()?;
+                let codebuild = sdk.client::<aws_sdk_codebuild::Client>(region);
                 match codebuild.delete_project().name(&names.project).send().await {
                     Ok(_) => {}
                     Err(e) if has_code(&e, &["ResourceNotFoundException"]) => {}
@@ -678,7 +682,7 @@ impl DestroyOps for AwsDestroy {
                 }
                 // external の role は利用者の持ち物なので消さない
                 if !ctx.external_roles {
-                    let iam = aws_sdk_iam::Client::new(&config);
+                    let iam = sdk.client::<aws_sdk_iam::Client>(region);
                     super::iam::delete_role(&iam, &names.role, &[]).await?;
                     super::iam::delete_role(&iam, &names.legacy_role, &[]).await?;
                 }
@@ -771,7 +775,7 @@ impl DestroyOps for AwsDestroy {
                 let Some(context) = ctx.s3.as_ref() else {
                     return Ok(());
                 };
-                let client = aws_sdk_s3::Client::new(&regional_config(sdk, &context.region));
+                let client = sdk.client::<aws_sdk_s3::Client>(&context.region);
                 if !s3::bucket_exists(&client, &context.bucket_name).await? {
                     return Ok(());
                 }

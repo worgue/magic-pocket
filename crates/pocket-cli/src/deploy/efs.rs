@@ -4,7 +4,6 @@
 //! 1 回の access で標準へ戻す) を設定する。
 
 use anyhow::{anyhow, bail, Result};
-use aws_config::SdkConfig;
 use aws_sdk_efs::types::{
     LifecyclePolicy, Tag, TransitionToIaRules, TransitionToPrimaryStorageClassRules,
 };
@@ -13,7 +12,7 @@ use serde_json::{json, Map, Value as Json};
 
 use super::generate::token_hex;
 use super::poll::wait_until;
-use crate::aws_util::{regional_config, sdk_error};
+use crate::aws_util::{sdk_error, Sdk};
 use crate::stack::ops::{ResourceStatus, WaitOptions};
 
 /// `Name` タグで見つけた file system
@@ -119,12 +118,12 @@ pub async fn delete_if_exists(api: &impl EfsApi, efs: &EfsContext) -> Result<boo
 
 /// AWS に対する [`EfsApi`]
 pub struct AwsEfs<'a> {
-    pub sdk: &'a SdkConfig,
+    pub sdk: &'a Sdk,
 }
 
 impl AwsEfs<'_> {
     fn client(&self, region: &str) -> aws_sdk_efs::Client {
-        aws_sdk_efs::Client::new(&regional_config(self.sdk, region))
+        self.sdk.client::<aws_sdk_efs::Client>(region)
     }
 }
 

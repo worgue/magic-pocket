@@ -15,6 +15,8 @@ use magic_pocket_settings::context::{
 use magic_pocket_settings::model::{PublishMode, StorageStore};
 use serde_json::{json, Map, Value as Json};
 
+use crate::cli_env::CliEnv;
+
 pub const STATIC_FILES_STORAGE: &str = "django.contrib.staticfiles.storage.StaticFilesStorage";
 pub const MANIFEST_STATIC_FILES_STORAGE: &str =
     "django.contrib.staticfiles.storage.ManifestStaticFilesStorage";
@@ -55,8 +57,8 @@ pub fn resolve_django_container<'c>(
 }
 
 /// 環境変数 `POCKET_CONTAINER`
-pub fn env_container() -> Option<String> {
-    std::env::var("POCKET_CONTAINER").ok()
+pub fn env_container(cli: &CliEnv) -> Option<String> {
+    cli.var("POCKET_CONTAINER").map(str::to_string)
 }
 
 /// stage の container の staticfiles の宣言 (container の django に無ければ `None`)。

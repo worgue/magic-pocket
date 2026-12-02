@@ -1,11 +1,11 @@
 //! ECR の書き込み (Python 版 `resources/aws/ecr.py` の retag / sync / delete)。
 
 use anyhow::{anyhow, Context as _, Result};
-use aws_config::SdkConfig;
 use aws_sdk_ecr::types::ImageIdentifier;
 use magic_pocket_settings::context::ContainerContext;
 
-use crate::aws_util::{has_code, sdk_error};
+use crate::aws_util::{has_code, sdk_error, Sdk};
+use crate::cli_env::CliEnv;
 use crate::image_build::runner::Runner;
 
 /// repository の URI。無ければ `None`
@@ -94,7 +94,9 @@ pub async fn delete_repository(ecr: &aws_sdk_ecr::Client, name: &str) -> Result<
 
 /// build の入力のうち container に依らないもの
 pub struct BuildEnv<'a> {
-    pub sdk: &'a SdkConfig,
+    /// 環境変数 (`CODEBUILD_PERMISSIONS_BOUNDARY`) を読む
+    pub cli: &'a CliEnv,
+    pub sdk: &'a Sdk,
     /// build context (pocket.toml のディレクトリ)
     pub context_dir: &'a std::path::Path,
     pub account_id: &'a str,
@@ -110,10 +112,11 @@ pub struct BuildEnv<'a> {
 /// そうでなければ repository を用意して `:<stage>` で build & push する
 pub async fn sync_image(env: &BuildEnv<'_>, c: &ContainerContext) -> Result<()> {
     if let Some(hash) = &c.promote_commit_hash {
-        let ecr = aws_sdk_ecr::Client::new(&crate::aws_util::regional_config(env.sdk, &c.region));
+        let ecr = env.sdk.client::<aws_sdk_ecr::Client>(&c.region);
         return retag(&ecr, &c.ecr_name, hash, &c.stage).await;
     }
     crate::image_build::build_container_image(
+        env.cli,
         env.sdk,
         c,
         env.context_dir,

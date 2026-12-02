@@ -14,13 +14,13 @@
 use std::time::Duration;
 
 use anyhow::{bail, Context as _, Result};
-use aws_config::SdkConfig;
 use magic_pocket_settings::context::{Context, InboundContext};
 use magic_pocket_settings::pyjson;
 use serde_json::{json, Value as Json};
 use sha2::{Digest, Sha256};
 
-use crate::aws_util::{regional_config, sdk_error};
+use crate::aws_util::{sdk_error, Sdk};
+use crate::cli_env::CliEnv;
 use crate::stack::ops::{stack_outputs, CfnClient, StackApi as _};
 use crate::stack::StackOutputs;
 use crate::status::sink::Sink;
@@ -303,21 +303,22 @@ pub struct AwsInboundOps {
 }
 
 impl AwsInboundOps {
-    pub async fn new(sdk: &SdkConfig, region: &str) -> Self {
+    pub async fn new(cli: &CliEnv, sdk: &Sdk, region: &str) -> Self {
         // 取り込み handler は最長 15 分動く。再試行すると二重に取り込むので 1 回だけ
-        let lambda_config = aws_sdk_lambda::config::Builder::from(&regional_config(sdk, region))
-            .timeout_config(
-                aws_config::timeout::TimeoutConfig::builder()
-                    .connect_timeout(Duration::from_secs(10))
-                    .read_timeout(Duration::from_secs(900))
-                    .build(),
-            )
-            .retry_config(aws_config::retry::RetryConfig::standard().with_max_attempts(1))
-            .build();
+        let lambda = sdk.client_with::<aws_sdk_lambda::Client>(region, |builder| {
+            builder
+                .timeout_config(
+                    aws_config::timeout::TimeoutConfig::builder()
+                        .connect_timeout(Duration::from_secs(10))
+                        .read_timeout(Duration::from_secs(900))
+                        .build(),
+                )
+                .retry_config(aws_config::retry::RetryConfig::standard().with_max_attempts(1))
+        });
         Self {
-            s3: crate::s3_client(region).await,
-            lambda: aws_sdk_lambda::Client::from_conf(lambda_config),
-            sqs: aws_sdk_sqs::Client::new(&regional_config(sdk, region)),
+            s3: cli.static_s3(region).await,
+            lambda,
+            sqs: sdk.client::<aws_sdk_sqs::Client>(region),
         }
     }
 }
@@ -419,10 +420,7 @@ impl InboundOps for AwsInboundOps {
 }
 
 /// 受信 stack の出力 (無い・空なら `None`)
-pub async fn inbound_outputs(
-    sdk: &SdkConfig,
-    inlet: &InboundContext,
-) -> Result<Option<StackOutputs>> {
+pub async fn inbound_outputs(sdk: &Sdk, inlet: &InboundContext) -> Result<Option<StackOutputs>> {
     let description = CfnClient::new(sdk, &inlet.region)
         .describe(&inlet.resource_name)
         .await?;
@@ -431,7 +429,8 @@ pub async fn inbound_outputs(
 
 /// copy の入口 (コピー先の stage の Context を作る)
 pub async fn run_copy(
-    sdk: &SdkConfig,
+    cli: &CliEnv,
+    sdk: &Sdk,
     source: &InboundContext,
     identifier: &str,
     to_stage: &str,
@@ -439,14 +438,14 @@ pub async fn run_copy(
     sink: &mut dyn Sink,
 ) -> Result<()> {
     validate_receipt_id(identifier)?;
-    let (target_context, _) = crate::context::load_context_read_only(to_stage)?;
+    let (target_context, _) = crate::context::load_context_read_only(cli, to_stage)?;
     let Some(target) = target_context.inbound.get(to_name) else {
         bail!("コピー先のinbound.{to_name}がありません");
     };
     let source_outputs = inbound_outputs(sdk, source).await?;
     let target_outputs = inbound_outputs(sdk, target).await?;
-    let source_ops = AwsInboundOps::new(sdk, &source.region).await;
-    let target_ops = AwsInboundOps::new(sdk, &target.region).await;
+    let source_ops = AwsInboundOps::new(cli, sdk, &source.region).await;
+    let target_ops = AwsInboundOps::new(cli, sdk, &target.region).await;
     copy(
         &source_ops,
         &target_ops,

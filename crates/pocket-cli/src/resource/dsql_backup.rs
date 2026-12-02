@@ -20,13 +20,13 @@
 use std::cell::RefCell;
 
 use anyhow::{anyhow, bail, Result};
-use aws_config::SdkConfig;
 use aws_sdk_backup::primitives::{DateTime, DateTimeFormat};
 use magic_pocket_settings::context::DsqlContext;
 use serde_json::json;
 
 use super::DsqlBackupCommand;
-use crate::aws_util::{error_code, regional_config, sdk_error, AwsError};
+use crate::aws_util::{error_code, sdk_error, AwsError, Sdk};
+use crate::cli_env::CliEnv;
 use crate::deploy::dsql::{endpoint, find_cluster, DsqlCluster};
 use crate::deploy::interaction::{Interaction, Prompt};
 use crate::deploy::poll::wait_until;
@@ -722,13 +722,13 @@ pub fn py_iso(date: DateTime) -> String {
 // ---- AWS ----
 
 pub struct AwsDsqlBackup<'a> {
-    pub sdk: &'a SdkConfig,
+    pub sdk: &'a Sdk,
     pub region: &'a str,
 }
 
 impl AwsDsqlBackup<'_> {
     fn backup(&self) -> aws_sdk_backup::Client {
-        aws_sdk_backup::Client::new(&regional_config(self.sdk, self.region))
+        self.sdk.client::<aws_sdk_backup::Client>(self.region)
     }
 }
 
@@ -762,7 +762,7 @@ impl DsqlBackupApi for AwsDsqlBackup<'_> {
     }
 
     async fn ensure_role(&self, spec: &RoleSpec) -> Result<String> {
-        let iam = aws_sdk_iam::Client::new(&regional_config(self.sdk, self.region));
+        let iam = self.sdk.client::<aws_sdk_iam::Client>(self.region);
         crate::deploy::iam::ensure_role(&iam, spec).await
     }
 
@@ -876,7 +876,8 @@ impl DsqlBackupApi for AwsDsqlBackup<'_> {
     }
 
     async fn tag_name(&self, resource_arn: &str, name: &str) -> Result<()> {
-        aws_sdk_dsql::Client::new(&regional_config(self.sdk, self.region))
+        self.sdk
+            .client::<aws_sdk_dsql::Client>(self.region)
             .tag_resource()
             .resource_arn(resource_arn)
             .tags("Name", name)
@@ -916,7 +917,12 @@ pub fn is_access_denied(error: &anyhow::Error) -> bool {
     error_code(error) == Some("AccessDeniedException")
 }
 
-pub async fn run(stage: &str, command: DsqlBackupCommand, sink: &mut dyn Sink) -> Result<()> {
+pub async fn run(
+    cli: &CliEnv,
+    stage: &str,
+    command: DsqlBackupCommand,
+    sink: &mut dyn Sink,
+) -> Result<()> {
     // 引数の組み合わせの誤りは設定や AWS を読む前に止める
     if let DsqlBackupCommand::Restore {
         recovery_point_arn,
@@ -935,11 +941,11 @@ pub async fn run(stage: &str, command: DsqlBackupCommand, sink: &mut dyn Sink) -
             job_id.as_deref(),
         )?;
     }
-    let (context, _) = crate::context::load_context(stage)?;
+    let (context, _) = crate::context::load_context(cli, stage)?;
     let Some(dsql) = context.dsql.as_ref() else {
         bail!("dsql is not configured for this stage");
     };
-    let sdk = crate::aws_util::load_sdk().await;
+    let sdk = cli.sdk().await.clone();
     let api = AwsDsqlBackup {
         sdk: &sdk,
         region: &dsql.region,

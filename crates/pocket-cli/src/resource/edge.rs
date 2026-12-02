@@ -7,6 +7,7 @@ use magic_pocket_settings::context::{CloudFrontContext, Context};
 use magic_pocket_settings::{mask_secret_values, pyjson};
 
 use super::{load, CloudFrontCommand, EdgeCommand, EdgeTarget};
+use crate::cli_env::CliEnv;
 use crate::stack::ops::ResourceStatus;
 use crate::stack::StackTemplate;
 use crate::status::aws::AwsEvaluator;
@@ -85,17 +86,25 @@ impl Kind {
     }
 }
 
-pub async fn run_cloudfront(command: CloudFrontCommand, sink: &mut dyn Sink) -> Result<()> {
+pub async fn run_cloudfront(
+    cli: &CliEnv,
+    command: CloudFrontCommand,
+    sink: &mut dyn Sink,
+) -> Result<()> {
     match command {
-        CloudFrontCommand::Yaml(target) => yaml(Kind::CloudFront, &target, sink).await,
-        CloudFrontCommand::Status(target) => status(Kind::CloudFront, &target, sink).await,
-        CloudFrontCommand::Create(target) => super::write::cloudfront_create(&target, sink).await,
-        CloudFrontCommand::Update(target) => super::write::cloudfront_update(&target, sink).await,
+        CloudFrontCommand::Yaml(target) => yaml(cli, Kind::CloudFront, &target, sink).await,
+        CloudFrontCommand::Status(target) => status(cli, Kind::CloudFront, &target, sink).await,
+        CloudFrontCommand::Create(target) => {
+            super::write::cloudfront_create(cli, &target, sink).await
+        }
+        CloudFrontCommand::Update(target) => {
+            super::write::cloudfront_update(cli, &target, sink).await
+        }
         CloudFrontCommand::Destroy { target, yes } => {
-            super::write::cloudfront_destroy(&target, yes, sink).await
+            super::write::cloudfront_destroy(cli, &target, yes, sink).await
         }
         CloudFrontCommand::Upload { target, skip_build } => {
-            super::write::cloudfront_upload(&target, skip_build, sink).await
+            super::write::cloudfront_upload(cli, &target, skip_build, sink).await
         }
         CloudFrontCommand::Prune {
             target,
@@ -103,11 +112,18 @@ pub async fn run_cloudfront(command: CloudFrontCommand, sink: &mut dyn Sink) -> 
             dry_run,
             yes,
         } => {
-            super::write::cloudfront_prune(&target, path_pattern.as_deref(), dry_run, yes, sink)
-                .await
+            super::write::cloudfront_prune(
+                cli,
+                &target,
+                path_pattern.as_deref(),
+                dry_run,
+                yes,
+                sink,
+            )
+            .await
         }
         CloudFrontCommand::Context(target) => {
-            let (context, _sdk) = load(&target.stage.stage).await?;
+            let (context, _sdk) = load(cli, &target.stage.stage).await?;
             for cf in Kind::CloudFront.targets(&context, target.name.as_deref())? {
                 sink.info(&format!("[{}]", cf.name));
                 let dump = mask_secret_values(&serde_json::to_value(cf)?);
@@ -118,27 +134,27 @@ pub async fn run_cloudfront(command: CloudFrontCommand, sink: &mut dyn Sink) -> 
     }
 }
 
-pub async fn run_keys(command: EdgeCommand, sink: &mut dyn Sink) -> Result<()> {
-    edge(Kind::Keys, command, sink).await
+pub async fn run_keys(cli: &CliEnv, command: EdgeCommand, sink: &mut dyn Sink) -> Result<()> {
+    edge(cli, Kind::Keys, command, sink).await
 }
 
-pub async fn run_waf(command: EdgeCommand, sink: &mut dyn Sink) -> Result<()> {
-    edge(Kind::Waf, command, sink).await
+pub async fn run_waf(cli: &CliEnv, command: EdgeCommand, sink: &mut dyn Sink) -> Result<()> {
+    edge(cli, Kind::Waf, command, sink).await
 }
 
-async fn edge(kind: Kind, command: EdgeCommand, sink: &mut dyn Sink) -> Result<()> {
+async fn edge(cli: &CliEnv, kind: Kind, command: EdgeCommand, sink: &mut dyn Sink) -> Result<()> {
     match command {
-        EdgeCommand::Yaml(target) => yaml(kind, &target, sink).await,
-        EdgeCommand::Status(target) => status(kind, &target, sink).await,
+        EdgeCommand::Yaml(target) => yaml(cli, kind, &target, sink).await,
+        EdgeCommand::Status(target) => status(cli, kind, &target, sink).await,
         EdgeCommand::Destroy { target, yes } => match kind {
-            Kind::Keys => super::write::keys_destroy(&target, yes, sink).await,
-            _ => super::write::waf_destroy(&target, yes, sink).await,
+            Kind::Keys => super::write::keys_destroy(cli, &target, yes, sink).await,
+            _ => super::write::waf_destroy(cli, &target, yes, sink).await,
         },
     }
 }
 
-async fn yaml(kind: Kind, target: &EdgeTarget, sink: &mut dyn Sink) -> Result<()> {
-    let (context, sdk) = load(&target.stage.stage).await?;
+async fn yaml(cli: &CliEnv, kind: Kind, target: &EdgeTarget, sink: &mut dyn Sink) -> Result<()> {
+    let (context, sdk) = load(cli, &target.stage.stage).await?;
     let targets = kind.targets(&context, target.name.as_deref())?;
     let mut evaluator = super::evaluator(&context, &sdk);
     // Python 版は表示の前に全部の secret を読む (secret の警告は先頭にまとまる)
@@ -153,8 +169,8 @@ async fn yaml(kind: Kind, target: &EdgeTarget, sink: &mut dyn Sink) -> Result<()
     Ok(())
 }
 
-async fn status(kind: Kind, target: &EdgeTarget, sink: &mut dyn Sink) -> Result<()> {
-    let (context, sdk) = load(&target.stage.stage).await?;
+async fn status(cli: &CliEnv, kind: Kind, target: &EdgeTarget, sink: &mut dyn Sink) -> Result<()> {
+    let (context, sdk) = load(cli, &target.stage.stage).await?;
     let targets = kind.targets(&context, target.name.as_deref())?;
     let mut evaluator = super::evaluator(&context, &sdk);
     let mut statuses = Vec::new();

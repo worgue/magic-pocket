@@ -8,12 +8,11 @@
 use std::time::{Duration, SystemTime};
 
 use anyhow::{bail, Context as _, Result};
-use aws_config::SdkConfig;
 use magic_pocket_settings::context::{Context, InboundContext};
 use serde_json::{json, Value as Json};
 
 use super::stacks::{wait, Stacks};
-use crate::aws_util::{regional_config, sdk_error};
+use crate::aws_util::{sdk_error, Sdk};
 use crate::stack::inbound::inbound_stack;
 use crate::stack::ops::{
     cfn_status, stack_outputs, status_detail, template_synced, CfnClient, ResourceStatus,
@@ -311,12 +310,12 @@ pub async fn check_removed_inbound(
 
 /// AWS に対する [`InboundAws`]
 pub struct AwsInbound<'a> {
-    pub sdk: &'a SdkConfig,
+    pub sdk: &'a Sdk,
 }
 
 /// `describe_active_receipt_rule_set` の応答を、差し込み先の解決に使う形にする
-pub async fn active_rule_set(sdk: &SdkConfig, region: &str) -> Result<ActiveRuleSet> {
-    let client = aws_sdk_ses::Client::new(&regional_config(sdk, region));
+pub async fn active_rule_set(sdk: &Sdk, region: &str) -> Result<ActiveRuleSet> {
+    let client = sdk.client::<aws_sdk_ses::Client>(region);
     let response = client
         .describe_active_receipt_rule_set()
         .send()
@@ -408,7 +407,7 @@ impl InboundAws for AwsInbound<'_> {
     }
 
     async fn receipt_rule(&self, region: &str, rule_set: &str, name: &str) -> Result<Json> {
-        let client = aws_sdk_ses::Client::new(&regional_config(self.sdk, region));
+        let client = self.sdk.client::<aws_sdk_ses::Client>(region);
         let response = client
             .describe_receipt_rule()
             .rule_set_name(rule_set)
@@ -427,7 +426,7 @@ impl InboundAws for AwsInbound<'_> {
     }
 
     async fn stack_changed_at(&self, region: &str, stack: &str) -> Result<Option<SystemTime>> {
-        let client = aws_sdk_cloudformation::Client::new(&regional_config(self.sdk, region));
+        let client = self.sdk.client::<aws_sdk_cloudformation::Client>(region);
         let response = client
             .describe_stacks()
             .stack_name(stack)
@@ -446,7 +445,7 @@ impl InboundAws for AwsInbound<'_> {
     async fn queue_messages(&self, region: &str, queue_url: &str) -> Result<u64> {
         use aws_sdk_sqs::types::QueueAttributeName as Name;
 
-        let client = aws_sdk_sqs::Client::new(&regional_config(self.sdk, region));
+        let client = self.sdk.client::<aws_sdk_sqs::Client>(region);
         let response = client
             .get_queue_attributes()
             .queue_url(queue_url)

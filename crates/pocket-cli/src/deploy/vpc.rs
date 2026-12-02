@@ -202,12 +202,12 @@ impl<K: Stacks, E: EfsApi, N: VpcNetwork> VpcDeploy<'_, K, E, N> {
 
 /// AWS に対する [`VpcNetwork`]
 pub struct AwsVpcNetwork<'a> {
-    pub sdk: &'a aws_config::SdkConfig,
+    pub sdk: &'a crate::aws_util::Sdk,
 }
 
 impl VpcNetwork for AwsVpcNetwork<'_> {
     async fn contents(&self, region: &str, vpc_ids: &[String]) -> Result<VpcContents> {
-        let config = crate::aws_util::regional_config(self.sdk, region);
+        let config = self.sdk.signing_config(region);
         crate::ec2::vpc_contents(&config, vpc_ids).await
     }
 }

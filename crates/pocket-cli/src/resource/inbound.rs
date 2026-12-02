@@ -13,6 +13,7 @@ use serde_json::{Map, Value as Json};
 use super::inbound_ops::{inbound_outputs, AwsInboundOps};
 use super::{load, InboundCommand};
 use crate::aws_util::sdk_error;
+use crate::cli_env::CliEnv;
 use crate::deploy::inbound::AwsInbound;
 use crate::deploy::inbound_domain::{dns_records, AwsInboundDomain, InboundDomainAws};
 use crate::deploy::parts::inbound_deploy;
@@ -33,14 +34,15 @@ pub struct InboundTarget {
 }
 
 pub async fn run(
+    cli: &CliEnv,
     target: &InboundTarget,
     command: InboundCommand,
     sink: &mut dyn Sink,
 ) -> Result<()> {
     if let InboundCommand::Destroy { yes } = command {
-        return super::write::inbound_destroy(&target.stage, &target.name, yes, sink).await;
+        return super::write::inbound_destroy(cli, &target.stage, &target.name, yes, sink).await;
     }
-    let (context, sdk) = load(&target.stage).await?;
+    let (context, sdk) = load(cli, &target.stage).await?;
     let Some(inlet) = context.inbound.get(&target.name) else {
         bail!("inbound.{} がありません", target.name);
     };
@@ -51,6 +53,7 @@ pub async fn run(
             to_name,
         } => {
             return super::inbound_ops::run_copy(
+                cli,
                 &sdk,
                 inlet,
                 &identifier,
@@ -64,7 +67,7 @@ pub async fn run(
             manifest_key,
             handler_ref,
         } => {
-            let ops = AwsInboundOps::new(&sdk, &inlet.region).await;
+            let ops = AwsInboundOps::new(cli, &sdk, &inlet.region).await;
             return super::inbound_ops::import(
                 &ops,
                 &context,
@@ -77,7 +80,7 @@ pub async fn run(
         }
         InboundCommand::Redrive { queue, limit } => {
             let outputs = inbound_outputs(&sdk, inlet).await?;
-            let ops = AwsInboundOps::new(&sdk, &inlet.region).await;
+            let ops = AwsInboundOps::new(cli, &sdk, &inlet.region).await;
             return super::inbound_ops::redrive(&ops, inlet, outputs.as_ref(), queue, limit, sink)
                 .await;
         }
@@ -140,7 +143,7 @@ pub async fn run(
             let Some(bucket) = outputs.as_ref().and_then(|o| o.get("Bucket")).cloned() else {
                 bail!("受信スタックがありません");
             };
-            let s3 = crate::s3_client(&inlet.region).await;
+            let s3 = cli.static_s3(&inlet.region).await;
             let metadata: BTreeSet<String> = list_keys(&s3, &bucket, &inlet.config.metadata_prefix)
                 .await?
                 .into_iter()

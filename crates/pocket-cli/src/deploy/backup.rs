@@ -10,12 +10,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{anyhow, Result};
-use aws_config::SdkConfig;
 use aws_sdk_backup::types::{BackupPlanInput, BackupRuleInput, BackupSelection, Lifecycle};
 use magic_pocket_settings::context::{BackupContext, BackupPlanContext};
 use serde_json::{json, Map, Value as Json};
 
-use crate::aws_util::{error_code, has_code, regional_config, sdk_error};
+use crate::aws_util::{error_code, has_code, sdk_error, Sdk};
 use crate::stack::roles::{self, RoleSpec};
 use crate::status::sink::Sink;
 
@@ -353,17 +352,17 @@ impl<A: BackupApi> BackupDeploy<'_, A> {
 
 /// AWS に対する [`BackupApi`]
 pub struct AwsBackup<'a> {
-    pub sdk: &'a SdkConfig,
+    pub sdk: &'a Sdk,
     pub region: &'a str,
 }
 
 impl AwsBackup<'_> {
     fn client(&self) -> aws_sdk_backup::Client {
-        aws_sdk_backup::Client::new(&regional_config(self.sdk, self.region))
+        self.sdk.client::<aws_sdk_backup::Client>(self.region)
     }
 
     fn iam(&self) -> aws_sdk_iam::Client {
-        aws_sdk_iam::Client::new(&regional_config(self.sdk, self.region))
+        self.sdk.client::<aws_sdk_iam::Client>(self.region)
     }
 
     /// region に在る backup plan の名前 (全ページ)

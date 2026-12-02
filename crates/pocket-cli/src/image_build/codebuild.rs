@@ -15,7 +15,6 @@ use aws_sdk_codebuild::types::{
     ArtifactsType, ComputeType, EnvironmentType, EnvironmentVariable, EnvironmentVariableType,
     ProjectArtifacts, ProjectEnvironment, ProjectSource, SourceType, StatusType,
 };
-use aws_sdk_s3::primitives::ByteStream;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -279,7 +278,7 @@ impl<'a> CodeBuildBuilder<'a> {
         let mut tmp = tempfile::NamedTempFile::new()?;
         write_source_zip(context_dir, tmp.as_file_mut())?;
         let size = tmp.as_file().metadata()?.len();
-        let body = ByteStream::from_path(tmp.path())
+        let body = crate::aws_util::file_body(tmp.path())
             .await
             .context("source zip を読めません")?;
         self.clients

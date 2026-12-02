@@ -26,7 +26,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{bail, Context as _, Result};
-use aws_config::SdkConfig;
 use aws_sdk_lambda::primitives::{DateTime, DateTimeFormat};
 use clap::Subcommand;
 use magic_pocket_settings::context::{Context, LambdaHandlerContext};
@@ -34,7 +33,8 @@ use magic_pocket_settings::pyjson;
 use minijinja::Environment;
 use serde_json::json;
 
-use crate::aws_util::{has_code, load_sdk, regional_config, sdk_error};
+use crate::aws_util::{has_code, sdk_error, Sdk};
+use crate::cli_env::CliEnv;
 use crate::context::load_context_read_only;
 use crate::deploy::generate::django_secret_key;
 use crate::deploy::interaction::{Interaction, Prompt};
@@ -194,11 +194,11 @@ pub enum DjangoCommand {
     },
 }
 
-pub async fn run(command: DjangoCommand) -> Result<()> {
+pub async fn run(cli: &CliEnv, command: DjangoCommand) -> Result<()> {
     let mut sink = Terminal::new();
     match command {
         DjangoCommand::Init => {
-            let dir = std::env::current_dir()?;
+            let dir = cli.cwd.clone();
             let project_name = dir
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -220,9 +220,9 @@ pub async fn run(command: DjangoCommand) -> Result<()> {
             words,
         } => {
             let args = ManageArgs::parse(stage, timeout_seconds, words)?;
-            let (context, _) = load_context_read_only(&args.stage)?;
-            let handler = management_command_handler(&context, &mut sink)?;
-            let api = AwsManage::new(&load_sdk().await, &handler.region);
+            let (context, _) = load_context_read_only(cli, &args.stage)?;
+            let handler = management_command_handler(cli, &context, &mut sink)?;
+            let api = AwsManage::new(&cli.sdk().await.clone(), &handler.region);
             let payload = payload(&args.command, &args.args);
             manage(&api, handler, &payload, args.timeout_seconds, &mut sink).await
         }
@@ -241,7 +241,7 @@ pub async fn run(command: DjangoCommand) -> Result<()> {
                 skip_migrate,
                 skip_check_existing,
             };
-            deploy::deploy(args, &mut sink).await
+            deploy::deploy(cli, args, &mut sink).await
         }
         DjangoCommand::Promote {
             stage,
@@ -259,10 +259,10 @@ pub async fn run(command: DjangoCommand) -> Result<()> {
                 skip_migrate,
                 skip_check_existing,
             };
-            deploy::deploy(args, &mut sink).await
+            deploy::deploy(cli, args, &mut sink).await
         }
         DjangoCommand::Build { stage, allow_dirty } => {
-            crate::image_build::run_build(&stage, allow_dirty).await
+            crate::image_build::run_build(cli, &stage, allow_dirty).await
         }
         DjangoCommand::Deploystatic {
             stage,
@@ -276,7 +276,7 @@ pub async fn run(command: DjangoCommand) -> Result<()> {
                 (_, true) => Some(false),
                 _ => None,
             };
-            deploy::deploystatic(&stage, skip_collectstatic, delete, link, &mut sink).await
+            deploy::deploystatic(cli, &stage, skip_collectstatic, delete, link, &mut sink).await
         }
         DjangoCommand::Storage {
             command:
@@ -286,13 +286,13 @@ pub async fn run(command: DjangoCommand) -> Result<()> {
                     dryrun,
                     storage,
                 },
-        } => deploy::storage_upload(&stage, &storage, delete, dryrun, &mut sink).await,
-        DjangoCommand::Storages { stage } => deploy::print_storages(stage.as_deref()),
+        } => deploy::storage_upload(cli, &stage, &storage, delete, dryrun, &mut sink).await,
+        DjangoCommand::Storages { stage } => deploy::print_storages(cli, stage.as_deref()),
         DjangoCommand::Resetdb { stage, yes } => {
             resetdb_confirm(&stage, &Interaction { assume_yes: yes }, &mut sink)?;
-            let (context, _) = load_context_read_only(&stage)?;
-            let handler = management_command_handler(&context, &mut sink)?;
-            let api = AwsManage::new(&load_sdk().await, &handler.region);
+            let (context, _) = load_context_read_only(cli, &stage)?;
+            let handler = management_command_handler(cli, &context, &mut sink)?;
+            let api = AwsManage::new(&cli.sdk().await.clone(), &handler.region);
             let payload = payload("pocket_resetdb", &[]);
             manage(&api, handler, &payload, DEFAULT_TIMEOUT_SECONDS, &mut sink).await?;
             sink.success("データベースをリセットしました。");
@@ -522,10 +522,15 @@ fn payload(command: &str, args: &[String]) -> String {
 
 /// Python の `_get_management_command_handler`
 fn management_command_handler<'c>(
+    cli: &CliEnv,
     context: &'c Context,
     sink: &mut dyn Sink,
 ) -> Result<&'c LambdaHandlerContext> {
-    management_command_handler_with(context, std::env::var("POCKET_CONTAINER").ok(), sink)
+    management_command_handler_with(
+        context,
+        cli.var("POCKET_CONTAINER").map(str::to_string),
+        sink,
+    )
 }
 
 fn management_command_handler_with<'c>(
@@ -783,11 +788,10 @@ pub struct AwsManage {
 }
 
 impl AwsManage {
-    pub fn new(sdk: &SdkConfig, region: &str) -> Self {
-        let config = regional_config(sdk, region);
+    pub fn new(sdk: &Sdk, region: &str) -> Self {
         Self {
-            lambda: aws_sdk_lambda::Client::new(&config),
-            logs: aws_sdk_cloudwatchlogs::Client::new(&config),
+            lambda: sdk.client(region),
+            logs: sdk.client(region),
         }
     }
 }

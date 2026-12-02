@@ -5,6 +5,7 @@
 
 mod aws_util;
 mod backup_cleanup;
+mod cli_env;
 mod context;
 mod deploy;
 mod django;
@@ -18,6 +19,8 @@ mod resource;
 mod sources;
 mod stack;
 mod status;
+#[cfg(test)]
+mod testing;
 mod waf;
 
 use std::io::{self, BufRead, Write};
@@ -26,8 +29,9 @@ use std::sync::Arc;
 
 use anyhow::{bail, Result};
 use clap::{Args, Parser, Subcommand};
-use magic_pocket_rs::config::{find_toml_path, load_static_config_from_path};
+use magic_pocket_rs::config::load_static_config_from_path;
 
+use crate::cli_env::CliEnv;
 use crate::publisher::{status_report, status_report_for_maps, PublishOptions, StaticPublisher};
 
 #[derive(Parser)]
@@ -311,22 +315,12 @@ enum HashCommand {
     },
 }
 
-async fn s3_client(region: &str) -> aws_sdk_s3::Client {
-    let config = aws_config::defaults(aws_config::BehaviorVersion::latest())
-        .region(aws_config::Region::new(region.to_string()))
-        .load()
-        .await;
-    // moto 等のカスタム endpoint (AWS_ENDPOINT_URL) では path-style で呼ぶ
-    // (virtual-hosted style の `<bucket>.localhost` は解決できない環境がある)
-    let custom_endpoint = ["AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL"]
-        .iter()
-        .any(|k| std::env::var(k).map(|v| !v.is_empty()).unwrap_or(false));
-    let builder = aws_sdk_s3::config::Builder::from(&config).force_path_style(custom_endpoint);
-    aws_sdk_s3::Client::from_conf(builder.build())
-}
-
-async fn get_publishers(target: &Target, jobs: usize) -> Result<Vec<StaticPublisher>> {
-    let toml_path = find_toml_path()?;
+async fn get_publishers(
+    cli: &CliEnv,
+    target: &Target,
+    jobs: usize,
+) -> Result<Vec<StaticPublisher>> {
+    let toml_path = context::find_toml_path(cli)?;
     let config = load_static_config_from_path(&toml_path, &target.stage)?;
     if config.cloudfront_names.is_empty() {
         bail!("cloudfront is not configured for this stage");
@@ -340,7 +334,7 @@ async fn get_publishers(target: &Target, jobs: usize) -> Result<Vec<StaticPublis
             bail!("cloudfront '{name}' is not configured");
         }
     }
-    let s3 = s3_client(&config.region).await;
+    let s3 = cli.static_s3(&config.region).await;
     let mut publishers = Vec::new();
     for route in config.static_routes {
         if target.name.as_ref().is_some_and(|n| *n != route.cloudfront) {
@@ -390,13 +384,13 @@ fn single_publisher(mut publishers: Vec<StaticPublisher>, what: &str) -> Result<
 }
 
 /// `--map` の path を、コマンドを実行した dir からの絶対 path にする
-fn absolute_map_path(path: &Path) -> Result<PathBuf> {
-    Ok(std::env::current_dir()?.join(path))
+fn absolute_map_path(cli: &CliEnv, path: &Path) -> PathBuf {
+    cli.cwd.join(path)
 }
 
 /// `pocket settings`: runtime の `pocket.settings` と同じ JSON (マスク済み、indent 2)
-fn print_settings(stage: &str) -> Result<()> {
-    let toml_path = find_toml_path()?;
+fn print_settings(cli: &CliEnv, stage: &str) -> Result<()> {
+    let toml_path = context::find_toml_path(cli)?;
     let (settings, advisories) = magic_pocket_settings::Settings::load(&toml_path, stage)?;
     for advisory in advisories {
         eprintln!("{}", advisory.message);
@@ -406,14 +400,14 @@ fn print_settings(stage: &str) -> Result<()> {
     Ok(())
 }
 
-async fn run(cli: Cli) -> Result<()> {
-    let command = match cli.command {
+async fn run(cli: &CliEnv, args: Cli) -> Result<()> {
+    let command = match args.command {
         Top::Static { command } => command,
-        Top::Settings { stage } => return print_settings(&stage),
-        Top::Context { stage } => return context::print_context(&stage).await,
-        Top::Status { stage, show_info } => return status::run(&stage, show_info).await,
+        Top::Settings { stage } => return print_settings(cli, &stage),
+        Top::Context { stage } => return context::print_context(cli, &stage).await,
+        Top::Status { stage, show_info } => return status::run(cli, &stage, show_info).await,
         Top::Build { stage, allow_dirty } => {
-            return image_build::run_build(&stage, allow_dirty).await
+            return image_build::run_build(cli, &stage, allow_dirty).await
         }
         Top::Deploy {
             stage,
@@ -421,13 +415,16 @@ async fn run(cli: Cli) -> Result<()> {
             skip_frontend,
             yes,
         } => {
-            return deploy::run::run(deploy::run::DeployArgs {
-                stage,
-                promote: None,
-                openpath,
-                skip_frontend,
-                yes,
-            })
+            return deploy::run::run(
+                cli,
+                deploy::run::DeployArgs {
+                    stage,
+                    promote: None,
+                    openpath,
+                    skip_frontend,
+                    yes,
+                },
+            )
             .await
         }
         Top::Promote {
@@ -437,13 +434,16 @@ async fn run(cli: Cli) -> Result<()> {
             skip_frontend,
             yes,
         } => {
-            return deploy::run::run(deploy::run::DeployArgs {
-                stage,
-                promote: Some(commit_hash),
-                openpath,
-                skip_frontend,
-                yes,
-            })
+            return deploy::run::run(
+                cli,
+                deploy::run::DeployArgs {
+                    stage,
+                    promote: Some(commit_hash),
+                    openpath,
+                    skip_frontend,
+                    yes,
+                },
+            )
             .await
         }
         Top::Destroy {
@@ -452,21 +452,24 @@ async fn run(cli: Cli) -> Result<()> {
             with_state_bucket,
             yes,
         } => {
-            return deploy::destroy_run::run(deploy::destroy_run::DestroyArgs {
-                stage,
-                without_secrets,
-                with_state_bucket,
-                yes,
-            })
+            return deploy::destroy_run::run(
+                cli,
+                deploy::destroy_run::DestroyArgs {
+                    stage,
+                    without_secrets,
+                    with_state_bucket,
+                    yes,
+                },
+            )
             .await
         }
-        Top::Resource { command } => return resource::run(command).await,
-        Top::Waf { command } => return waf::run(command).await,
-        Top::Permissions { command } => return permissions::run(command).await,
-        Top::Django { command } => return django::run(command).await,
+        Top::Resource { command } => return resource::run(cli, command).await,
+        Top::Waf { command } => return waf::run(cli, command).await,
+        Top::Permissions { command } => return permissions::run(cli, command).await,
+        Top::Django { command } => return django::run(cli, command).await,
         Top::Backup { command } => {
             let mut sink = status::sink::Terminal::new();
-            return backup_cleanup::run_backup(command, &mut sink).await;
+            return backup_cleanup::run_backup(cli, command, &mut sink).await;
         }
         Top::CleanupDeprecated {
             stage,
@@ -476,6 +479,7 @@ async fn run(cli: Cli) -> Result<()> {
         } => {
             let mut sink = status::sink::Terminal::new();
             return backup_cleanup::run_cleanup_deprecated(
+                cli,
                 &stage,
                 delete_recovery_points,
                 dry_run,
@@ -484,7 +488,7 @@ async fn run(cli: Cli) -> Result<()> {
             )
             .await;
         }
-        Top::DeployParts { part } => return deploy::parts::run(part).await,
+        Top::DeployParts { part } => return deploy::parts::run(cli, part).await,
         Top::Version => {
             println!("{}", env!("CARGO_PKG_VERSION"));
             return Ok(());
@@ -500,10 +504,10 @@ async fn run(cli: Cli) -> Result<()> {
             map,
             no_switch,
         } => {
-            let mut publishers = get_publishers(&target, jobs.jobs).await?;
+            let mut publishers = get_publishers(cli, &target, jobs.jobs).await?;
             if let Some(map) = &map {
                 let mut publisher = single_publisher(publishers, "--map")?;
-                publisher.map_override = Some(absolute_map_path(map)?);
+                publisher.map_override = Some(absolute_map_path(cli, map));
                 publishers = vec![publisher];
             }
             for publisher in publishers {
@@ -523,10 +527,10 @@ async fn run(cli: Cli) -> Result<()> {
             map,
             release,
         } => {
-            let publisher = single_publisher(get_publishers(&target, 8).await?, "switch")?;
+            let publisher = single_publisher(get_publishers(cli, &target, 8).await?, "switch")?;
             match (map, release) {
                 (Some(map), _) => {
-                    let static_map = publisher.read_map_at(&absolute_map_path(&map)?)?;
+                    let static_map = publisher.read_map_at(&absolute_map_path(cli, &map))?;
                     publisher
                         .switch(&static_map.release_id(), Some(&static_map.content_sha256()))
                         .await?;
@@ -541,7 +545,7 @@ async fn run(cli: Cli) -> Result<()> {
             hash_generate,
             allow_dirty,
         } => {
-            for publisher in get_publishers(&target, jobs.jobs).await? {
+            for publisher in get_publishers(cli, &target, jobs.jobs).await? {
                 Arc::new(publisher)
                     .publish(PublishOptions {
                         hash_generate,
@@ -556,7 +560,7 @@ async fn run(cli: Cli) -> Result<()> {
         StaticCommand::Hash {
             command: HashCommand::Generate { target, jobs },
         } => {
-            for publisher in get_publishers(&target, jobs.jobs).await? {
+            for publisher in get_publishers(cli, &target, jobs.jobs).await? {
                 let mut files = publisher.enumerate_sources()?;
                 publisher.hash_files(&mut files).await?;
                 let static_map = publisher.build_map(&files)?;
@@ -575,7 +579,7 @@ async fn run(cli: Cli) -> Result<()> {
             dry_run,
             yes,
         } => {
-            let publishers = get_publishers(&target, 8).await?;
+            let publishers = get_publishers(cli, &target, 8).await?;
             let mut targets: Vec<(StaticPublisher, Vec<String>)> = Vec::new();
             for publisher in publishers {
                 let keys = publisher.purge(true).await?;
@@ -608,11 +612,8 @@ async fn run(cli: Cli) -> Result<()> {
             eprintln!("{total} 件を削除しました");
         }
         StaticCommand::Status { target, map } if !map.is_empty() => {
-            let publisher = single_publisher(get_publishers(&target, 8).await?, "--map")?;
-            let maps = map
-                .iter()
-                .map(|m| absolute_map_path(m))
-                .collect::<Result<Vec<_>>>()?;
+            let publisher = single_publisher(get_publishers(cli, &target, 8).await?, "--map")?;
+            let maps: Vec<PathBuf> = map.iter().map(|m| absolute_map_path(cli, m)).collect();
             let report = status_report_for_maps(&publisher, &maps).await?;
             println!("{}", serde_json::to_string_pretty(&report)?);
             let label = publisher.route_label();
@@ -627,7 +628,7 @@ async fn run(cli: Cli) -> Result<()> {
             }
         }
         StaticCommand::Status { target, .. } => {
-            for publisher in get_publishers(&target, 8).await? {
+            for publisher in get_publishers(cli, &target, 8).await? {
                 let report = status_report(&publisher).await?;
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 let label = publisher.route_label();
@@ -665,8 +666,12 @@ fn confirm(prompt: &str) -> Result<bool> {
 
 #[tokio::main]
 async fn main() {
-    let cli = Cli::parse();
-    if let Err(e) = run(cli).await {
+    let args = Cli::parse();
+    let result = match CliEnv::from_process() {
+        Ok(cli) => run(&cli, args).await,
+        Err(e) => Err(e),
+    };
+    if let Err(e) = result {
         eprintln!("Error: {e:#}");
         std::process::exit(1);
     }

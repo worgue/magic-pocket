@@ -16,7 +16,6 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context as _, Result};
-use aws_config::SdkConfig;
 use aws_sdk_s3::error::ProvideErrorMetadata;
 use aws_sdk_s3::types::{
     BucketLocationConstraint, CreateBucketConfiguration, PublicAccessBlockConfiguration,
@@ -26,6 +25,9 @@ use magic_pocket_settings::model::container::BuildBackend;
 
 use self::codebuild::{resolve_permissions_boundary, Clients, CodeBuildBuilder, CodeBuildSettings};
 use self::runner::{Cmd, Runner, SystemRunner};
+
+use crate::aws_util::Sdk;
+use crate::cli_env::CliEnv;
 
 /// builder に渡す 1 container 分の build
 #[derive(Debug, Clone)]
@@ -45,9 +47,9 @@ pub struct BuildRequest {
 const CREATE_BUCKET_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 const CREATE_BUCKET_RETRY_TIMEOUT: Duration = Duration::from_secs(3600);
 
-pub async fn run_build(stage: &str, allow_dirty: bool) -> Result<()> {
+pub async fn run_build(cli: &CliEnv, stage: &str, allow_dirty: bool) -> Result<()> {
     let runner = SystemRunner;
-    let sdk = crate::aws_util::load_sdk().await;
+    let sdk = cli.sdk().await.clone();
     let account_id = check_aws_credentials(&sdk).await?;
     if !allow_dirty && is_working_tree_dirty(&runner) {
         bail!(
@@ -57,12 +59,21 @@ pub async fn run_build(stage: &str, allow_dirty: bool) -> Result<()> {
              昇格は推奨しません)。"
         );
     }
-    let env_hash = std::env::var("COMMIT_HASH").ok();
+    let env_hash = cli.var("COMMIT_HASH").map(str::to_string);
     let tag = get_commit_hash(env_hash.as_deref(), &runner)?;
-    let (context, toml_dir) = crate::context::load_context(stage)?;
+    let (context, toml_dir) = crate::context::load_context(cli, stage)?;
     let context_dir = std::fs::canonicalize(&toml_dir)
         .with_context(|| format!("{} を解決できません", toml_dir.display()))?;
-    let targets = build_images(&sdk, &context, &context_dir, &tag, &account_id, &runner).await?;
+    let targets = build_images(
+        cli,
+        &sdk,
+        &context,
+        &context_dir,
+        &tag,
+        &account_id,
+        &runner,
+    )
+    .await?;
     for target in targets {
         eprintln!("built and pushed: {target}");
     }
@@ -71,7 +82,8 @@ pub async fn run_build(stage: &str, allow_dirty: bool) -> Result<()> {
 
 /// 全 container の image を tag で build & push する。戻り値は `ecr_name:tag` (container 名順)
 async fn build_images(
-    sdk: &SdkConfig,
+    cli: &CliEnv,
+    sdk: &Sdk,
     context: &Context,
     context_dir: &std::path::Path,
     tag: &str,
@@ -87,7 +99,7 @@ async fn build_images(
         .context("general context is not configured")?;
     let state_bucket = format!("{}state", resource_prefix(context, general));
     ensure_state_bucket(
-        &s3_client(sdk, &general.region),
+        &sdk.s3_client(&general.region),
         &state_bucket,
         &general.region,
     )
@@ -99,6 +111,7 @@ async fn build_images(
     for (name, c) in containers {
         eprintln!("Building container '{name}'...");
         build_container_image(
+            cli,
             sdk,
             c,
             context_dir,
@@ -119,7 +132,8 @@ async fn build_images(
 /// state bucket (CodeBuild backend の source 置き場) は呼び出し側が用意しておく
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn build_container_image(
-    sdk: &SdkConfig,
+    cli: &CliEnv,
+    sdk: &Sdk,
     c: &ContainerContext,
     context_dir: &std::path::Path,
     tag: &str,
@@ -128,8 +142,7 @@ pub(crate) async fn build_container_image(
     state_bucket_region: &str,
     runner: &dyn Runner,
 ) -> Result<()> {
-    let region_config = regional_config(sdk, &c.region);
-    let ecr = aws_sdk_ecr::Client::new(&region_config);
+    let ecr = sdk.client::<aws_sdk_ecr::Client>(&c.region);
     let uri = ensure_repository(&ecr, &c.ecr_name).await?;
     let req = BuildRequest {
         target: format!("{uri}:{tag}"),
@@ -150,16 +163,17 @@ pub(crate) async fn build_container_image(
                 state_bucket: state_bucket.to_string(),
                 compute_type: c.build.compute_type.clone(),
                 permissions_boundary: resolve_permissions_boundary(
-                    std::env::var("CODEBUILD_PERMISSIONS_BOUNDARY").ok(),
+                    cli.var("CODEBUILD_PERMISSIONS_BOUNDARY")
+                        .map(str::to_string),
                     c.permissions_boundary.as_deref(),
                 ),
                 external_roles: c.external_roles,
                 external_role_prefix: c.external_role_prefix.clone(),
             };
             let clients = Clients {
-                codebuild: aws_sdk_codebuild::Client::new(&region_config),
-                iam: aws_sdk_iam::Client::new(&region_config),
-                s3: s3_client(sdk, state_bucket_region),
+                codebuild: sdk.client(&c.region),
+                iam: sdk.client(&c.region),
+                s3: sdk.s3_client(state_bucket_region),
             };
             CodeBuildBuilder::new(&settings, &clients)
                 .build_and_push(&req, account_id)
@@ -188,31 +202,14 @@ fn platform_str(c: &ContainerContext) -> String {
         .expect("Platform は文字列に serialize される")
 }
 
-fn regional_config(sdk: &SdkConfig, region: &str) -> SdkConfig {
-    sdk.to_builder()
-        .region(aws_config::Region::new(region.to_string()))
-        .build()
-}
-
-fn s3_client(sdk: &SdkConfig, region: &str) -> aws_sdk_s3::Client {
-    let config = regional_config(sdk, region);
-    // moto 等のカスタム endpoint では path-style で呼ぶ (static 系と同じ)
-    let custom_endpoint = ["AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL"]
-        .iter()
-        .any(|k| std::env::var(k).map(|v| !v.is_empty()).unwrap_or(false));
-    let builder = aws_sdk_s3::config::Builder::from(&config).force_path_style(custom_endpoint);
-    aws_sdk_s3::Client::from_conf(builder.build())
-}
-
 /// AWS の認証情報を確かめ、account id を返す (Python 版 `check_aws_credentials`)
-pub(crate) async fn check_aws_credentials(sdk: &SdkConfig) -> Result<String> {
+pub(crate) async fn check_aws_credentials(sdk: &Sdk) -> Result<String> {
     // region 未設定でも STS は呼べるよう、無ければ us-east-1 で呼ぶ
-    let config = if sdk.region().is_some() {
-        sdk.clone()
+    let sts: aws_sdk_sts::Client = if sdk.has_region() {
+        sdk.default_client()
     } else {
-        regional_config(sdk, "us-east-1")
+        sdk.client("us-east-1")
     };
-    let sts = aws_sdk_sts::Client::new(&config);
     match sts.get_caller_identity().send().await {
         Ok(res) => res
             .account()

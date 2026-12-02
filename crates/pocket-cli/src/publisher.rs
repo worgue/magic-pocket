@@ -8,7 +8,7 @@
 //! - hash 後にローカルが変わっても壊れない: upload は checksum で S3 が拒否し、adopt は
 //!   CopySourceIfMatch で元を固定する。失敗したら current を更新しない
 //!
-//! メモリ: hash は 1MiB chunk のストリーミング、PUT は `ByteStream::from_path` でファイルから
+//! メモリ: hash は 1MiB chunk のストリーミング、PUT は `aws_util::file_body` でファイルから
 //! 流す (本文を保持しない)。hash・転送とも並列数は `jobs`
 
 use std::collections::{HashMap, HashSet};
@@ -469,7 +469,7 @@ impl StaticPublisher {
             TRANSFER_ATTEMPTS,
             TRANSFER_RETRY_BASE_DELAY,
             || async {
-                let body = ByteStream::from_path(&local.file)
+                let body = crate::aws_util::file_body(&local.file)
                     .await
                     .map_err(SdkError::construction_failure)?;
                 self.s3
