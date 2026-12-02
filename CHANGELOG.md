@@ -38,6 +38,11 @@
   （設定ガイドの「WAF を外す」）。WebACL が CloudFront に紐付いたまま（宣言を残したまま）のとき・
   CloudFront の stack が更新中のときは、案内を出して何も消さずに止まります。stack が既に無ければ
   `already deleted` と表示して正常終了します。確認の質問は、これらの検査の後に出るようになりました。
+- CLI が EC2 の API（security group の検索・作成・削除、VPC を消す前の依存の調査）を、AWS SDK ではなく
+  署名した HTTP で直接呼ぶようになりました（バイナリのビルドが軽くなります。動作は同じです）。AWS が返した
+  エラーの表示（`ec2 <操作名>: <code>: <message>`）は変わりません。接続の失敗など code の無いエラーは
+  `ec2 <操作名>: <内容>` の表示に変わります。EC2 の endpoint は `AWS_ENDPOINT_URL` か
+  `https://ec2.<region>.amazonaws.com` で、再試行は throttling と 5xx だけ・3 回までです。
 
 ### Fixed
 - `pocket resource inbound … redrive` が、DLQ に message が残っているのに「0件」と報告して終わることがある問題を

@@ -134,7 +134,7 @@ uv run pyright
   `pocket_cli/…` という古い path のコメントも、このため直していない)。
   期待値は `tests/data/template_vectors` に固定している (Python 版 CLI の出力を引き継いだもの)。
   template や template に渡す変数を意図して変えたら `just vectors` で期待値を書き直し、差分を review して
-  `just cargo test -p magic-pocket-cli-rs --no-default-features` を green にする。書き直すのは manifest の
+  `just cargo test -p magic-pocket-cli-rs` を green にする。書き直すのは manifest の
   `stacks`・template のテキスト・`*.input.json`・`roles.json` で、manifest の入力側
   (`input` / `stage` / `context` / `external` / `stack_external`) と `documents.json` は手で書く
   (新しい入力は入力側だけの manifest.json を置いて `just vectors`)
@@ -150,7 +150,7 @@ uv run pyright
 - **permissions の表 (`pocket/permissions.py` と `crates/pocket-cli/src/permissions.rs`)**: 表・判定を変えたら
   両方を直し、`just vectors` で `tests/data/permissions_vectors` を作り直す (`groups` / `list` / `role-names` は
   runtime から、`roles` は CLI から書かれる)。`tests/test_permissions_vectors.py` と
-  `just cargo test -p magic-pocket-cli-rs --no-default-features` を両方 green にする
+  `just cargo test -p magic-pocket-cli-rs` を両方 green にする
 
 runtime の公開 API (例: 外部 provisioner から import 共有させる `pocket.provisioning`) に HTTP が要るときは、**`requests` ではなく stdlib `urllib` で書く**（`pocket.provisioning.neon` はこの方針で実装済み）。やむを得ず runtime に依存を足す判断が要る場合は、**ユーザーに確認**してください。
 
@@ -178,10 +178,6 @@ forge の VM (コンテナ) はメモリの上限が約 4GB で、超えても O
   (`scripts/vm-cargo.sh`)。別の cargo が走っていたら、終わるまで待つ (待ちの表示が出たら、止めずに
   待つ)。素の cargo はこれを通らず、フルビルドが重なると VM が固まる。`cargo fmt` / `cargo add` /
   `cargo tree` などビルドを伴わないものは素でよい
-- **CLI (`magic-pocket-cli-rs`) を個別にビルドするときは `--no-default-features` を付ける**
-  (`just cargo test -p magic-pocket-cli-rs --no-default-features`)。付けないと aws-sdk-ec2
-  (rustc 1 個で約 3GB) がコンパイルされ、上限つきでも完走しない。workspace 全体の `just cargo build` /
-  `just cargo test` も同じ (`just test` は VM の中で CLI だけ feature を外して回す)
 - **ビルドを伴う just のレシピの前に、rust-analyzer が動いていれば止める
   (`pkill -x rust-analyzer`。止めた後に、起動済みの `cargo check` が残っていないことを
   `pgrep -af '[c]argo check'` で確かめる)。レシピの実行中は LSP ツールを呼ばない**。rust-analyzer は
@@ -189,17 +185,14 @@ forge の VM (コンテナ) はメモリの上限が約 4GB で、超えても O
   rust-analyzer の配下に `cargo check` が居るかを見る
   (`pgrep -x rust-analyzer | xargs -rn1 pgrep -a -P`)。VM を作り直すと rust-analyzer は消えるので、
   `just install-tools` で入れ直す
-- aws-sdk-ec2 は CLI の feature `ec2` (既定で有効) の後ろにある。**EC2 を呼ぶコードは
-  `crates/pocket-cli/src/ec2.rs` に集め、feature あり・なしの両方に同じ関数を置く**。
-  feature ありの側は VM ではコンパイルされないので、触ったら push して CI (ec2 込みの
-  clippy / test) で確かめる。VM でビルドした `pocket` は EC2 を呼ぶ箇所でエラーになる
 - **root の `Cargo.toml` の `[profile.dev]` と `.cargo/config.toml` の `jobs = 2` は外さない**
   (依存の debuginfo を切ってリンクのメモリと `target/` を減らし、重い crate の同時コンパイルを
   2 個までにする)。CI は `CARGO_BUILD_JOBS: default` で並列数の上限を外している
-- **aws-sdk-* を足すときは rustc の最大メモリを測る** (2GB を大きく超えるなら feature の後ろに置く)。
+- **aws-sdk-* を足すときは rustc の最大メモリを測る** (2GB を大きく超えるなら足さない。使う API が
+  少なければ、署名した HTTP で呼ぶ = `crates/pocket-cli/src/ec2.rs` と `deploy/upload.rs` の
+  CloudFront の invalidation)。
   実測 (dev profile、rustc 1 個の最大 RSS。2026-12-01): ssm 2.3GB / rds 2.0GB / CLI 本体 1.7GB /
-  iam 1.6GB / s3・lambda・cloudwatchlogs・backup 1.5GB / sesv2・cloudformation 1.2GB / wafv2 1.1GB。
-  ec2 は VM でビルドしないので 2026-11-17 の値 (3.1GB 以上、完走しない) のまま
+  iam 1.6GB / s3・lambda・cloudwatchlogs・backup 1.5GB / sesv2・cloudformation 1.2GB / wafv2 1.1GB
 - 依存が全部作り直しになる操作 (profile や feature の変更、別の target dir) を試すときも、
   `just cargo <引数>` で回す (上限を超えたら固まらずに止まる)。`target/` の作り直しは
   `just target-gc` (メモリの上限・最大メモリ・フルビルドの時間を表示する)。target-gc のフルビルドは

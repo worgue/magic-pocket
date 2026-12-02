@@ -68,7 +68,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           # test.yml と揃える
-          prefix-key: v1-rust
+          prefix-key: v2-rust
           shared-key: test
           save-if: ${{ github.ref == 'refs/heads/dev' }}
       - uses: extractions/setup-just@v4

@@ -6,13 +6,6 @@ set positional-arguments
 # semgrep の版 (semgrep-all = ローカルと CI の test.yml で共用。上げたら just semgrep-all を一度回す)
 semgrep_version := "1.166.0"
 
-# 開発用 VM (forge のコンテナ。`FORGE=1`) はメモリ上限が約 4GB で、aws-sdk-ec2 のコンパイル
-# (rustc 1 個で約 3GB) が終わらない。VM の中でだけ CLI の feature `ec2` を外す。CI と VM の外は
-# ec2 込み。VM で素の `cargo build` / `cargo test` を叩くと ec2 がコンパイルされて固まるので、
-# 下のレシピを使うか `-p magic-pocket-cli-rs --no-default-features` を付ける
-vm_build := if env("CI", "") != "" { "" } else if env("FORGE", "") == "1" { "1" } else { "" }
-cli_features := if vm_build == "1" { "--no-default-features" } else { "" }
-
 # cargo は scripts/vm-cargo.sh を通す (VM の中では 1 本ずつ、メモリの上限と実行時間の上限つき。
 # CI と VM の外ではそのまま cargo を呼ぶ)。ビルドを伴う cargo を素で撃たない
 cargo := justfile_directory() / "scripts/vm-cargo.sh"
@@ -23,10 +16,9 @@ docs:
 # テスト実行 (引数は pytest にパススルー。"$@" で "a or b" 等の空白引数を保つ)
 test *args: _target-gc-guard
     uv run pytest "$@"
-    {{ if vm_build == "1" { cargo + " test --all-features --workspace --exclude magic-pocket-cli-rs && " + cargo + " test -p magic-pocket-cli-rs --no-default-features" } else { cargo + " test --all-features" } }}
+    {{cargo}} test --all-features
 
-# 任意の cargo を、上限つきの script 経由で実行する (例: just cargo test -p magic-pocket-cli-rs
-# --no-default-features)。VM で CLI をビルドするときは --no-default-features を付ける
+# 任意の cargo を、上限つきの script 経由で実行する (例: just cargo test -p magic-pocket-cli-rs)
 cargo *args: _target-gc-guard
     {{cargo}} "$@"
 
@@ -41,7 +33,7 @@ install-tools:
 vectors: _target-gc-guard
     uv run python tests/vectors/generate_settings_vectors.py
     uv run python tests/vectors/generate_permissions_vectors.py
-    POCKET_UPDATE_VECTORS=1 {{cargo}} test -p magic-pocket-cli-rs {{cli_features}} vectors
+    POCKET_UPDATE_VECTORS=1 {{cargo}} test -p magic-pocket-cli-rs vectors
 
 # Python の lint (ruff)。pre-commit と同じ検査で、Dependabot の auto-merge の関門が呼ぶ
 lint:
@@ -54,7 +46,7 @@ typecheck:
 
 # Rust の lint (clippy -D warnings)。チェックのみでリンクしないので test より軽い。CI の test.yml も呼ぶ
 lint-rust: _target-gc-guard
-    {{cargo}} clippy --workspace --all-targets {{cli_features}} -- -D warnings
+    {{cargo}} clippy --workspace --all-targets -- -D warnings
     # runtime lib を、利用側 (git 依存で magic-pocket-rs だけを引く project) と同じ feature の
     # 組み合わせでビルドする。workspace 全体では CLI が magic-pocket-settings の `context` を
     # 有効にするので、runtime lib が CLI 専用の feature に依存しても上の行では気づけない
@@ -90,7 +82,7 @@ target-gc:
     # (別の target-gc の clean と重なった) ときも、baseline を更新しない
     # フルビルドだけ並列を 1 にする (-j 1)。2GB 級の aws-sdk-* の rustc が重なると VM のメモリの
     # 上限に届き、エラーを出さないまま進まなくなる。普段の差分ビルドは .cargo/config.toml の jobs のまま
-    if VM_CARGO_REPORT=1 {{cargo}} build -j 1 --workspace --all-targets {{cli_features}} \
+    if VM_CARGO_REPORT=1 {{cargo}} build -j 1 --workspace --all-targets \
         && kb=$(du -sk target 2>/dev/null | cut -f1) && [ "${kb:-0}" -gt 0 ]; then
         printf 'baseline_kb=%s\nlast_gc=%s\nlast_check=%s\n' "$kb" "$now" "$now" > "$state"
         echo "[target-gc] baseline = $((kb / 1024)) MiB を記録しました (フルビルド $(( $(date +%s) - now )) 秒)"

@@ -34,7 +34,7 @@ GitHub Release (本文は CHANGELOG の当該節) に添付**する。
    - `crates/pocket-cli/Cargo.toml` の `version` (CLI `pocket`。`--version` と
      Release の asset の版がこれになる。`release.yml` の build-cli も tag との一致を検証する)
 2. **`uv.lock` と `Cargo.lock` を反映する** (version バンプで差分が出る。`uv lock` か
-   `uv run` と、`just cargo check -p magic-pocket-cli-rs --no-default-features` で更新)。
+   `uv run` と、`just cargo check -p magic-pocket-cli-rs` で更新)。
 3. **CHANGELOG を確定する**: `[Unreleased]` を
    `## [X.Y.Z](https://github.com/worgue/magic-pocket/releases/tag/X.Y.Z) - YYYY-MM-DD`
    に書き換える。本文は GitHub Release にそのまま転記されるので、kadai の課題番号

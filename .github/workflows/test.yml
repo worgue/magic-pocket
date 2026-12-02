@@ -60,7 +60,7 @@ jobs:
         with:
           # dev profile や feature を変えて依存が全部作り直しになるときは上げる (古い cache の
           # 上にフルビルドが載ると runner のディスクが尽きる)。dependabot-auto-merge.yml と揃える
-          prefix-key: v1-rust
+          prefix-key: v2-rust
           shared-key: test
           save-if: ${{ github.ref == 'refs/heads/dev' }}
       - uses: extractions/setup-just@v4

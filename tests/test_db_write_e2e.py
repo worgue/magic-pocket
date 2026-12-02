@@ -11,14 +11,11 @@ moto で通せない範囲:
 - backup の selection: moto に API が無い。vault・role・plan の作成までを確かめ、
   selection の手前で止まることを期待値にする
 - EFS 付きの VPC の stack: moto が作れない (EFS の無い VPC は作れる)
-- RDS は security group (EC2) を使う。開発用 VM のバイナリは EC2 抜きなので、RDS の
-  テストは CI でだけ動く
 """
 
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -27,14 +24,6 @@ import boto3
 import pytest
 
 REGION = "ap-southeast-1"
-
-# 開発用 VM (FORGE=1) の pocket は EC2 の API 抜きでビルドされる
-# (conftest と同じ条件)
-needs_ec2 = pytest.mark.skipif(
-    os.environ.get("FORGE") == "1" and not os.environ.get("CI"),
-    reason="EC2 抜きでビルドした pocket では RDS の security group を扱えない",
-)
-
 
 # runtime の実装で RDS の static の認証情報を読む
 _PY_CREDENTIALS = """
@@ -376,7 +365,6 @@ def _place_python_rds(moto_endpoint, project: str) -> None:
     )
 
 
-@needs_ec2
 def test_rds_create_update_and_delete(tmp_path, pocket_rs, moto_endpoint):
     project = "rdsrs"
     toml = _RDS.format(project=project, rds="min_capacity = 1\nmax_capacity = 4")
@@ -422,7 +410,6 @@ def test_rds_create_update_and_delete(tmp_path, pocket_rs, moto_endpoint):
     assert groups["SecurityGroups"] == []
 
 
-@needs_ec2
 @pytest.mark.parametrize("store", ["sm", "ssm"])
 def test_rds_static_credentials_are_readable_by_runtime(
     tmp_path, pocket_rs, moto_endpoint, store
@@ -451,7 +438,6 @@ def test_rds_static_credentials_are_readable_by_runtime(
     assert _credentials(pocket_rs, root) is None
 
 
-@needs_ec2
 def test_rds_created_by_python_is_left_alone_by_rust(
     tmp_path, pocket_rs, moto_endpoint
 ):
