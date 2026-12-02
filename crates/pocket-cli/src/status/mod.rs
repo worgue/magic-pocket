@@ -23,11 +23,15 @@ use anyhow::Result;
 use crate::cli_env::CliEnv;
 use crate::context::load_context_read_only;
 
-pub async fn run(cli: &CliEnv, stage: &str, show_info: bool) -> Result<()> {
+pub async fn run(
+    cli: &CliEnv,
+    stage: &str,
+    show_info: bool,
+    sink: &mut dyn sink::Sink,
+) -> Result<()> {
     let (context, _toml_dir) = load_context_read_only(cli, stage)?;
     let sdk = cli.sdk().await.clone();
     let resources = resource::resources(&context);
     let mut evaluator = aws::AwsEvaluator::new(&context, sdk);
-    let mut sink = sink::Terminal::new();
-    report::run(&resources, &mut evaluator, show_info, &mut sink).await
+    report::run(&resources, &mut evaluator, show_info, sink).await
 }

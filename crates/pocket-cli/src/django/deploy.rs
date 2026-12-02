@@ -319,7 +319,7 @@ pub fn collectstatic_locally(
     if link {
         args.push("--link");
     }
-    let Some(mut command) = python_command() else {
+    let Some(mut command) = python_command(cli) else {
         bail!("pythonが見つかりません。uvまたはpythonをインストールしてください。");
     };
     let display = command_line(&command, &args);
@@ -501,7 +501,8 @@ pub async fn storage_upload(
     let result = sync_dir(
         &client,
         &place.bucket_name,
-        Path::new(&from_location),
+        // 相対 path は、実行した dir から
+        &cli.cwd.join(&from_location),
         &place.location,
         &|_| None,
         options,

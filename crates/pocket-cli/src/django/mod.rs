@@ -17,6 +17,8 @@
 //!   (`manage` は build をしないので、Python 版でも足されない)
 
 pub mod deploy;
+#[cfg(test)]
+mod static_tests;
 pub mod storage;
 
 use std::collections::BTreeMap;
@@ -39,7 +41,7 @@ use crate::context::load_context_read_only;
 use crate::deploy::generate::django_secret_key;
 use crate::deploy::interaction::{Interaction, Prompt};
 use crate::resource::dsql_backup::py_iso;
-use crate::status::sink::{Sink, Terminal};
+use crate::status::sink::Sink;
 
 /// management command handler の command (pocket.toml の handlers.*.command)
 const MANAGEMENT_COMMAND: &str = "pocket.django.lambda_handlers.management_command_handler";
@@ -194,8 +196,7 @@ pub enum DjangoCommand {
     },
 }
 
-pub async fn run(cli: &CliEnv, command: DjangoCommand) -> Result<()> {
-    let mut sink = Terminal::new();
+pub async fn run(cli: &CliEnv, command: DjangoCommand, sink: &mut dyn Sink) -> Result<()> {
     match command {
         DjangoCommand::Init => {
             let dir = cli.cwd.clone();
@@ -203,7 +204,7 @@ pub async fn run(cli: &CliEnv, command: DjangoCommand) -> Result<()> {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let environ = environ_installed();
+            let environ = environ_installed(cli);
             let prompt = Interaction { assume_yes: false };
             init(
                 &dir,
@@ -211,7 +212,7 @@ pub async fn run(cli: &CliEnv, command: DjangoCommand) -> Result<()> {
                 environ,
                 &django_secret_key()?,
                 &prompt,
-                &mut sink,
+                sink,
             )
         }
         DjangoCommand::Manage {
@@ -221,10 +222,10 @@ pub async fn run(cli: &CliEnv, command: DjangoCommand) -> Result<()> {
         } => {
             let args = ManageArgs::parse(stage, timeout_seconds, words)?;
             let (context, _) = load_context_read_only(cli, &args.stage)?;
-            let handler = management_command_handler(cli, &context, &mut sink)?;
+            let handler = management_command_handler(cli, &context, sink)?;
             let api = AwsManage::new(&cli.sdk().await.clone(), &handler.region);
             let payload = payload(&args.command, &args.args);
-            manage(&api, handler, &payload, args.timeout_seconds, &mut sink).await
+            manage(&api, handler, &payload, args.timeout_seconds, sink).await
         }
         DjangoCommand::Deploy {
             stage,
@@ -241,7 +242,7 @@ pub async fn run(cli: &CliEnv, command: DjangoCommand) -> Result<()> {
                 skip_migrate,
                 skip_check_existing,
             };
-            deploy::deploy(cli, args, &mut sink).await
+            deploy::deploy(cli, args, sink).await
         }
         DjangoCommand::Promote {
             stage,
@@ -259,7 +260,7 @@ pub async fn run(cli: &CliEnv, command: DjangoCommand) -> Result<()> {
                 skip_migrate,
                 skip_check_existing,
             };
-            deploy::deploy(cli, args, &mut sink).await
+            deploy::deploy(cli, args, sink).await
         }
         DjangoCommand::Build { stage, allow_dirty } => {
             crate::image_build::run_build(cli, &stage, allow_dirty).await
@@ -276,7 +277,7 @@ pub async fn run(cli: &CliEnv, command: DjangoCommand) -> Result<()> {
                 (_, true) => Some(false),
                 _ => None,
             };
-            deploy::deploystatic(cli, &stage, skip_collectstatic, delete, link, &mut sink).await
+            deploy::deploystatic(cli, &stage, skip_collectstatic, delete, link, sink).await
         }
         DjangoCommand::Storage {
             command:
@@ -286,15 +287,15 @@ pub async fn run(cli: &CliEnv, command: DjangoCommand) -> Result<()> {
                     dryrun,
                     storage,
                 },
-        } => deploy::storage_upload(cli, &stage, &storage, delete, dryrun, &mut sink).await,
+        } => deploy::storage_upload(cli, &stage, &storage, delete, dryrun, sink).await,
         DjangoCommand::Storages { stage } => deploy::print_storages(cli, stage.as_deref()),
         DjangoCommand::Resetdb { stage, yes } => {
-            resetdb_confirm(&stage, &Interaction { assume_yes: yes }, &mut sink)?;
+            resetdb_confirm(&stage, &Interaction { assume_yes: yes }, sink)?;
             let (context, _) = load_context_read_only(cli, &stage)?;
-            let handler = management_command_handler(cli, &context, &mut sink)?;
+            let handler = management_command_handler(cli, &context, sink)?;
             let api = AwsManage::new(&cli.sdk().await.clone(), &handler.region);
             let payload = payload("pocket_resetdb", &[]);
-            manage(&api, handler, &payload, DEFAULT_TIMEOUT_SECONDS, &mut sink).await?;
+            manage(&api, handler, &payload, DEFAULT_TIMEOUT_SECONDS, sink).await?;
             sink.success("データベースをリセットしました。");
             sink.info(&format!(
                 "pocket django manage --stage {stage} migrate を実行してください。"
@@ -318,10 +319,10 @@ fn render(template: &str, variables: serde_json::Value) -> Result<String> {
 }
 
 /// Python 版の `importlib.util.find_spec("environ")` に当たる。project の Python に聞く
-fn environ_installed() -> bool {
+fn environ_installed(cli: &CliEnv) -> bool {
     const CHECK: &str =
         "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('environ') else 1)";
-    let Some(mut command) = python_command() else {
+    let Some(mut command) = python_command(cli) else {
         return false;
     };
     command
@@ -334,22 +335,30 @@ fn environ_installed() -> bool {
 }
 
 /// Python の `_build_python_command`: uv があれば `uv run python`、無ければ python3 / python
-fn python_command() -> Option<Command> {
-    let path = std::env::var_os("PATH")?;
+///
+/// 探す場所 (PATH) と子 process の環境変数は [`CliEnv`] のもの (本番では、この process の
+/// 環境変数と同じ)
+fn python_command(cli: &CliEnv) -> Option<Command> {
+    let path = cli.var("PATH")?;
+    let command = |program: std::path::PathBuf| {
+        let mut command = Command::new(program);
+        command.envs(cli.vars());
+        command
+    };
     let find = |name: &str| {
         std::env::split_paths(&path)
             .map(|dir| dir.join(name))
             .find(|candidate| candidate.is_file())
     };
     if let Some(uv) = find("uv") {
-        let mut command = Command::new(uv);
+        let mut command = command(uv);
         command.args(["run", "python"]);
         return Some(command);
     }
     ["python3", "python"]
         .into_iter()
         .find_map(find)
-        .map(Command::new)
+        .map(command)
 }
 
 /// `django init` (Python 版の `init` と `_update_dotenv`)。`dir` は作業ディレクトリ

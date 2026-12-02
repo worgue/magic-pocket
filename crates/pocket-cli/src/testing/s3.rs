@@ -25,7 +25,7 @@ use aws_sdk_s3::operation::delete_bucket::{DeleteBucketError, DeleteBucketOutput
 use aws_sdk_s3::operation::delete_object::DeleteObjectOutput;
 use aws_sdk_s3::operation::delete_objects::DeleteObjectsOutput;
 use aws_sdk_s3::operation::get_object::{GetObjectError, GetObjectOutput};
-use aws_sdk_s3::operation::head_bucket::{HeadBucketError, HeadBucketOutput};
+use aws_sdk_s3::operation::head_bucket::HeadBucketOutput;
 use aws_sdk_s3::operation::head_object::{HeadObjectError, HeadObjectOutput};
 use aws_sdk_s3::operation::list_object_versions::ListObjectVersionsOutput;
 use aws_sdk_s3::operation::list_objects_v2::{ListObjectsV2Error, ListObjectsV2Output};
@@ -33,8 +33,9 @@ use aws_sdk_s3::operation::put_object::{PutObjectError, PutObjectOutput};
 use aws_sdk_s3::primitives::{ByteStream, SdkBody};
 use aws_sdk_s3::types::error::{NoSuchKey, NotFound};
 use aws_sdk_s3::types::{
-    ChecksumAlgorithm, ChecksumMode, ChecksumType, DeletedObject, MetadataDirective, Object,
-    ObjectVersion,
+    BucketVersioningStatus, ChecksumAlgorithm, ChecksumMode, ChecksumType, CorsRule,
+    DeleteMarkerEntry, DeletedObject, LifecycleRule, MetadataDirective, Object, ObjectVersion,
+    PublicAccessBlockConfiguration,
 };
 use aws_sdk_s3::Client;
 use aws_smithy_mocks::{mock, MockResponse, Rule};
@@ -84,6 +85,8 @@ struct Hook {
 #[derive(Default)]
 pub struct State {
     buckets: BTreeMap<String, BTreeMap<String, StoredObject>>,
+    /// 今の object 以外の version と delete marker (bucket → (key, version id, marker か))
+    versions: BTreeMap<String, Vec<(String, String, bool)>>,
     calls: Vec<(&'static str, String)>,
     hooks: Vec<Hook>,
     page_size: usize,
@@ -186,6 +189,15 @@ impl FakeS3 {
         }
     }
 
+    /// 今の object 以外の version (`delete_marker` なら delete marker) を置く
+    pub fn add_version(&self, bucket: &str, key: &str, version_id: &str, delete_marker: bool) {
+        self.lock()
+            .versions
+            .entry(bucket.to_string())
+            .or_default()
+            .push((key.to_string(), version_id.to_string(), delete_marker));
+    }
+
     /// ListObjectsV2 の 1 回の応答の件数 (既定 1000)
     pub fn set_page_size(&self, page_size: usize) {
         self.lock().page_size = page_size;
@@ -207,6 +219,10 @@ impl FakeS3 {
     }
 
     // --- 観測 ---
+
+    pub fn bucket_exists(&self, bucket: &str) -> bool {
+        self.lock().buckets.contains_key(bucket)
+    }
 
     pub fn keys(&self, bucket: &str) -> BTreeSet<String> {
         self.lock()
@@ -286,7 +302,8 @@ impl FakeS3 {
         super::mock_sdk(&all)
     }
 
-    fn rules(&self) -> Vec<Rule> {
+    /// この fake の rule (ほかの rule と並べて [`super::mock_sdk`] などに渡す)
+    pub fn rules(&self) -> Vec<Rule> {
         vec![
             self.put_object(),
             self.get_object(),
@@ -466,23 +483,42 @@ impl FakeS3 {
         mock!(Client::delete_objects).then_compute_output(move |input| {
             let bucket = input.bucket().expect("bucket");
             let delete = input.delete().expect("delete");
-            let keys: Vec<&str> = delete.objects().iter().map(|object| object.key()).collect();
+            // 記録の名前は key (version を指定した削除は `key@version`)
+            let names: Vec<String> = delete
+                .objects()
+                .iter()
+                .map(|object| match object.version_id() {
+                    Some(version) => format!("{}@{version}", object.key()),
+                    None => object.key().to_string(),
+                })
+                .collect();
+            let target = match names.as_slice() {
+                [first, .., last] if names.len() > 20 => {
+                    format!("{bucket}/{first}..{last} ({} 件)", names.len())
+                }
+                _ => format!("{bucket}/{}", names.join(",")),
+            };
             let mut state = fake.lock();
-            state.begin(
-                "DeleteObjects",
-                format!("{bucket}/{}", keys.join(",")),
-                None,
-            );
-            if let Some(objects) = state.buckets.get_mut(bucket) {
-                for key in &keys {
-                    objects.remove(*key);
+            state.begin("DeleteObjects", target, None);
+            for object in delete.objects() {
+                let (key, version) = (object.key(), object.version_id());
+                if let Some(version) = version {
+                    if let Some(versions) = state.versions.get_mut(bucket) {
+                        versions.retain(|(k, v, _)| !(k == key && v == version));
+                    }
+                }
+                if matches!(version, None | Some("null")) {
+                    if let Some(objects) = state.buckets.get_mut(bucket) {
+                        objects.remove(key);
+                    }
                 }
             }
             let deleted: Vec<DeletedObject> = match delete.quiet() {
                 Some(true) => Vec::new(),
-                _ => keys
+                _ => delete
+                    .objects()
                     .iter()
-                    .map(|key| DeletedObject::builder().key(*key).build())
+                    .map(|object| DeletedObject::builder().key(object.key()).build())
                     .collect(),
             };
             DeleteObjectsOutput::builder()
@@ -530,25 +566,32 @@ impl FakeS3 {
         })
     }
 
-    /// versioning は持たないので、今ある object を 1 件 1 version (`null`) として返す
+    /// 今ある object を 1 件 1 version (`null`) として、[`FakeS3::add_version`] で置いた
+    /// version・delete marker と一緒に返す (1 回の応答に全部を入れる)
     fn list_object_versions(&self) -> Rule {
         let fake = self.clone();
         mock!(Client::list_object_versions).then_compute_output(move |input| {
             let bucket = input.bucket().expect("bucket");
             let mut state = fake.lock();
             state.begin("ListObjectVersions", bucket.to_string(), None);
-            let versions: Vec<ObjectVersion> = state
+            let version =
+                |key: &str, id: &str| ObjectVersion::builder().key(key).version_id(id).build();
+            let mut versions: Vec<ObjectVersion> = state
                 .buckets
                 .get(bucket)
-                .map(|objects| {
-                    objects
-                        .keys()
-                        .map(|key| ObjectVersion::builder().key(key).version_id("null").build())
-                        .collect()
-                })
+                .map(|objects| objects.keys().map(|key| version(key, "null")).collect())
                 .unwrap_or_default();
+            let mut markers = Vec::new();
+            for (key, id, delete_marker) in state.versions.get(bucket).into_iter().flatten() {
+                if *delete_marker {
+                    markers.push(DeleteMarkerEntry::builder().key(key).version_id(id).build());
+                } else {
+                    versions.push(version(key, id));
+                }
+            }
             ListObjectVersionsOutput::builder()
                 .set_versions(Some(versions))
+                .set_delete_markers(Some(markers))
                 .is_truncated(false)
                 .build()
         })
@@ -563,8 +606,10 @@ impl FakeS3 {
             if state.buckets.contains_key(bucket) {
                 MockResponse::Output(HeadBucketOutput::builder().build())
             } else {
-                MockResponse::Error(HeadBucketError::NotFound(
-                    NotFound::builder().meta(metadata("NotFound")).build(),
+                // 実 S3 の HEAD は、本文の無い 404 を返す
+                MockResponse::Http(HttpResponse::new(
+                    404u16.try_into().expect("status"),
+                    SdkBody::empty(),
                 ))
             }
         })
@@ -575,7 +620,13 @@ impl FakeS3 {
         mock!(Client::create_bucket).then_compute_response(move |input| {
             let bucket = input.bucket().expect("bucket");
             let mut state = fake.lock();
-            state.begin("CreateBucket", bucket.to_string(), None);
+            // 記録に LocationConstraint を残す (us-east-1 は指定しない)
+            let location = input
+                .create_bucket_configuration()
+                .and_then(|configuration| configuration.location_constraint())
+                .map(|location| format!(" [{}]", location.as_str()))
+                .unwrap_or_default();
+            state.begin("CreateBucket", format!("{bucket}{location}"), None);
             if state.buckets.contains_key(bucket) {
                 return MockResponse::Error(CreateBucketError::generic(metadata(
                     "BucketAlreadyOwnedByYou",
@@ -592,8 +643,12 @@ impl FakeS3 {
             let bucket = input.bucket().expect("bucket");
             let mut state = fake.lock();
             state.begin("DeleteBucket", bucket.to_string(), None);
+            let has_versions = state.versions.get(bucket).is_some_and(|v| !v.is_empty());
             match state.buckets.get(bucket) {
                 None => MockResponse::Error(DeleteBucketError::generic(metadata("NoSuchBucket"))),
+                Some(_) if has_versions => {
+                    MockResponse::Error(DeleteBucketError::generic(metadata("BucketNotEmpty")))
+                }
                 Some(objects) if !objects.is_empty() => {
                     MockResponse::Error(DeleteBucketError::generic(metadata("BucketNotEmpty")))
                 }
@@ -603,5 +658,94 @@ impl FakeS3 {
                 }
             }
         })
+    }
+}
+
+/// bucket の設定 (public access block / CORS / versioning / lifecycle / policy) の今の値。
+/// `None` は未設定。読み取りの応答の rule を作る ([`BucketSettings::get_rules`])。
+/// 書き込みは持たない (テストが、request の値を確かめる rule を並べる)
+#[derive(Clone, Debug, Default)]
+pub struct BucketSettings {
+    pub public_access_block: Option<PublicAccessBlockConfiguration>,
+    pub cors: Option<Vec<CorsRule>>,
+    pub versioning: Option<BucketVersioningStatus>,
+    pub lifecycle: Option<Vec<LifecycleRule>>,
+    /// policy の JSON
+    pub policy: Option<String>,
+}
+
+impl BucketSettings {
+    /// 5 つの設定の読み取りの rule (未設定は、実 S3 と同じ code のエラー)
+    pub fn get_rules(&self) -> Vec<Rule> {
+        use aws_sdk_s3::operation::get_bucket_cors::{GetBucketCorsError, GetBucketCorsOutput};
+        use aws_sdk_s3::operation::get_bucket_lifecycle_configuration::{
+            GetBucketLifecycleConfigurationError, GetBucketLifecycleConfigurationOutput,
+        };
+        use aws_sdk_s3::operation::get_bucket_policy::{
+            GetBucketPolicyError, GetBucketPolicyOutput,
+        };
+        use aws_sdk_s3::operation::get_bucket_versioning::GetBucketVersioningOutput;
+        use aws_sdk_s3::operation::get_public_access_block::{
+            GetPublicAccessBlockError, GetPublicAccessBlockOutput,
+        };
+
+        let settings = self.clone();
+        let block = mock!(Client::get_public_access_block).then_compute_response(move |_| {
+            match settings.public_access_block.clone() {
+                Some(block) => MockResponse::Output(
+                    GetPublicAccessBlockOutput::builder()
+                        .public_access_block_configuration(block)
+                        .build(),
+                ),
+                None => MockResponse::Error(GetPublicAccessBlockError::generic(metadata(
+                    "NoSuchPublicAccessBlockConfiguration",
+                ))),
+            }
+        });
+        let settings = self.clone();
+        let cors =
+            mock!(Client::get_bucket_cors).then_compute_response(move |_| match &settings.cors {
+                Some(rules) => MockResponse::Output(
+                    GetBucketCorsOutput::builder()
+                        .set_cors_rules(Some(rules.clone()))
+                        .build(),
+                ),
+                None => MockResponse::Error(GetBucketCorsError::generic(metadata(
+                    "NoSuchCORSConfiguration",
+                ))),
+            });
+        let settings = self.clone();
+        let versioning = mock!(Client::get_bucket_versioning).then_compute_output(move |_| {
+            GetBucketVersioningOutput::builder()
+                .set_status(settings.versioning.clone())
+                .build()
+        });
+        let settings = self.clone();
+        let lifecycle =
+            mock!(Client::get_bucket_lifecycle_configuration).then_compute_response(move |_| {
+                match &settings.lifecycle {
+                    Some(rules) => MockResponse::Output(
+                        GetBucketLifecycleConfigurationOutput::builder()
+                            .set_rules(Some(rules.clone()))
+                            .build(),
+                    ),
+                    None => MockResponse::Error(GetBucketLifecycleConfigurationError::generic(
+                        metadata("NoSuchLifecycleConfiguration"),
+                    )),
+                }
+            });
+        let settings = self.clone();
+        let policy =
+            mock!(Client::get_bucket_policy).then_compute_response(move |_| {
+                match &settings.policy {
+                    Some(policy) => MockResponse::Output(
+                        GetBucketPolicyOutput::builder().policy(policy).build(),
+                    ),
+                    None => MockResponse::Error(GetBucketPolicyError::generic(metadata(
+                        "NoSuchBucketPolicy",
+                    ))),
+                }
+            });
+        vec![block, cors, versioning, lifecycle, policy]
     }
 }

@@ -111,6 +111,29 @@ impl Sink for Terminal {
 pub struct Recorded(pub Vec<(Stream, Style, String)>);
 
 #[cfg(test)]
+impl Recorded {
+    /// `stream` に出したもの (行は改行で終え、[`Sink::print_inline`] の分は改行を足さない)
+    pub fn text(&self, stream: Stream) -> String {
+        self.0
+            .iter()
+            .filter(|(to, _, _)| *to == stream)
+            .map(|(_, style, text)| match style {
+                Style::Inline => text.clone(),
+                _ => format!("{text}\n"),
+            })
+            .collect()
+    }
+
+    pub fn stdout(&self) -> String {
+        self.text(Stream::Stdout)
+    }
+
+    pub fn stderr(&self) -> String {
+        self.text(Stream::Stderr)
+    }
+}
+
+#[cfg(test)]
 impl Sink for Recorded {
     fn emit(&mut self, stream: Stream, style: Style, text: &str) {
         self.0.push((stream, style, text.to_string()));

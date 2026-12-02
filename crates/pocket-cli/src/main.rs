@@ -208,7 +208,9 @@ async fn run(cli: &CliEnv, args: Cli) -> Result<()> {
         }
         Top::Settings { stage } => print_settings(cli, &stage),
         Top::Context { stage } => context::print_context(cli, &stage).await,
-        Top::Status { stage, show_info } => status::run(cli, &stage, show_info).await,
+        Top::Status { stage, show_info } => {
+            status::run(cli, &stage, show_info, &mut status::sink::Terminal::new()).await
+        }
         Top::Build { stage, allow_dirty } => image_build::run_build(cli, &stage, allow_dirty).await,
         Top::Deploy {
             stage,
@@ -267,7 +269,9 @@ async fn run(cli: &CliEnv, args: Cli) -> Result<()> {
         Top::Resource { command } => resource::run(cli, command).await,
         Top::Waf { command } => waf::run(cli, command).await,
         Top::Permissions { command } => permissions::run(cli, command).await,
-        Top::Django { command } => django::run(cli, command).await,
+        Top::Django { command } => {
+            django::run(cli, command, &mut status::sink::Terminal::new()).await
+        }
         Top::Backup { command } => {
             let mut sink = status::sink::Terminal::new();
             backup_cleanup::run_backup(cli, command, &mut sink).await
@@ -289,7 +293,9 @@ async fn run(cli: &CliEnv, args: Cli) -> Result<()> {
             )
             .await
         }
-        Top::DeployParts { part } => deploy::parts::run(cli, part).await,
+        Top::DeployParts { part } => {
+            deploy::parts::run(cli, part, &mut status::sink::Terminal::new()).await
+        }
         Top::Version => {
             println!("{}", env!("CARGO_PKG_VERSION"));
             Ok(())
