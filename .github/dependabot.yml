@@ -36,3 +36,9 @@ updates:
     groups:
       frontend:
         update-types: [minor, patch]
+    # typescript 7 系 (Go 実装) は SvelteKit が要る JavaScript の compiler API を持たず、
+    # check も build も typescript_compiler_api_missing で落ちる。
+    # SvelteKit が 7 系に対応したら外す
+    ignore:
+      - dependency-name: typescript
+        versions: ["7.x"]
