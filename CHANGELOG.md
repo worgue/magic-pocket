@@ -4,7 +4,7 @@
 書き方は[Keep a Changelog](http://keepachangelog.com/en/1.0.0/)に基づきます。<br>
 バージョンは[Semantic Versioning](http://semver.org/spec/v2.0.0.html)に従います。
 
-## [Unreleased]
+## [0.51.0](https://github.com/worgue/magic-pocket/releases/tag/0.51.0) - 2026-12-03
 
 ### Added
 - `pocket resource container destroy --container <名前>`: 宣言済みの container を 1 つだけ削除できます
