@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 
 [[package]]
@@ -125,7 +125,7 @@ wheels = [
 
 [[package]]
 name = "magic-pocket"
-version = "0.50.0"
+version = "0.51.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "apig-wsgi" },
@@ -134,9 +134,9 @@ dependencies = [
     { name = "pydantic" },
     { name = "rich" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/3e/4b/0c97c6f2ad1606858bca87f97cf332595d38846e4e58b1587183c0a36d0d/magic_pocket-0.50.0.tar.gz", hash = "sha256:d1d6e61b03941fd9ff7e49d2a9637df509f1a2475dcfbc755dc972e7b9802a07", size = 1651913, upload-time = "2026-11-30T11:28:10.831Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4d/76/7cd6c330c4c59a684384428b92862866009c2fe454f428457d50736aa1ec/magic_pocket-0.51.0.tar.gz", hash = "sha256:532a54bc07bfb578971b31dc566a87de3949d438b593791883689f57c032ee83", size = 1749274, upload-time = "2026-12-03T03:24:42.06Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/cc/9d/6375db517e20c307ebf4c83911a41b413f1741dfd50151f748459f003a32/magic_pocket-0.50.0-py3-none-any.whl", hash = "sha256:42131d422b6e7eb5531d84a80d04eea2d3119eebc8829251f3018492c45918e0", size = 131456, upload-time = "2026-11-30T11:28:08.663Z" },
+    { url = "https://files.pythonhosted.org/packages/d0/f8/1af2a332c7e3c92c00238aa791e824232dbe9976203a04652a48e5316542/magic_pocket-0.51.0-py3-none-any.whl", hash = "sha256:a21ec22cb8f679c39f7db75290a2e4872c51cf10148685390d89505aeb899e3c", size = 131679, upload-time = "2026-12-03T03:24:40.776Z" },
 ]
 
 [package.optional-dependencies]
@@ -198,7 +198,7 @@ dev = [
 requires-dist = [
     { name = "boto3", specifier = ">=1.34.28" },
     { name = "django-tidb", specifier = ">=5.0" },
-    { name = "magic-pocket", extras = ["django"], specifier = "==0.50.0" },
+    { name = "magic-pocket", extras = ["django"], specifier = "==0.51.0" },
     { name = "mysqlclient", specifier = ">=2.2.1" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.2.1" },
 ]
