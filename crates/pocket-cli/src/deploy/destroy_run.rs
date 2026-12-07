@@ -657,25 +657,33 @@ impl DestroyOps for AwsDestroy<'_> {
                 Ok(())
             }
             Step::CodeBuild => {
-                if !self.codebuild_exists().await? {
+                if ctx.container.is_empty() || ctx.general.is_none() {
                     return Ok(());
                 }
-                sink.log("Destroying CodeBuild resources...");
                 let names = self.codebuild_names()?;
                 let region = self.general_region()?;
-                let codebuild = sdk.client::<aws_sdk_codebuild::Client>(region);
-                match codebuild.delete_project().name(&names.project).send().await {
-                    Ok(_) => {}
-                    Err(e) if has_code(&e, &["ResourceNotFoundException"]) => {}
-                    Err(e) => return Err(sdk_error("codebuild delete_project", &e)),
+                if self.codebuild_exists().await? {
+                    sink.log("Destroying CodeBuild resources...");
+                    let codebuild = sdk.client::<aws_sdk_codebuild::Client>(region);
+                    match codebuild.delete_project().name(&names.project).send().await {
+                        Ok(_) => {}
+                        Err(e) if has_code(&e, &["ResourceNotFoundException"]) => {}
+                        Err(e) => return Err(sdk_error("codebuild delete_project", &e)),
+                    }
+                    // external の role は利用者の持ち物なので消さない
+                    if !ctx.external_roles {
+                        let iam = sdk.client::<aws_sdk_iam::Client>(region);
+                        super::iam::delete_role(&iam, &names.role, &[]).await?;
+                        super::iam::delete_role(&iam, &names.legacy_role, &[]).await?;
+                    }
+                    sink.success("CodeBuild resources were deleted.");
                 }
-                // external の role は利用者の持ち物なので消さない
-                if !ctx.external_roles {
-                    let iam = sdk.client::<aws_sdk_iam::Client>(region);
-                    super::iam::delete_role(&iam, &names.role, &[]).await?;
-                    super::iam::delete_role(&iam, &names.legacy_role, &[]).await?;
+                // CodeBuild が build のときに作る log group (CloudFormation の外)。project と
+                // role が既に無くても消す (前の版の destroy が残したものを、再実行で消せる)
+                let log_group = format!("/aws/codebuild/{}", names.project);
+                if self.delete_log_group(region, &log_group).await? {
+                    sink.log(&format!("Deleted log group: {log_group}"));
                 }
-                sink.success("CodeBuild resources were deleted.");
                 Ok(())
             }
             Step::LogGroups => {

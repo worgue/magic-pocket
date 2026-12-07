@@ -38,6 +38,7 @@ use super::{fail, ok};
 use crate::cli_env::CliEnv;
 use crate::context::load_context;
 use crate::stack::testing::{read_json, repo_root};
+use crate::status::sink::Recorded;
 use crate::testing::cfn::{FakeCfn, TEMPLATE_HASH_TAG};
 use crate::testing::secrets::FakeSecrets;
 use crate::testing::{cli_env, mock_sdk, Project};
@@ -1022,4 +1023,223 @@ async fn test_container_delete_removes_stack_repository_and_secrets() {
         assert_eq!(second.as_str().map(str::len), Some(16), "{second}");
         assert_ne!(second, first);
     }
+}
+
+// ---- CodeBuild の log group の削除 ----
+
+/// `pocket resource container destroy` の 1 回分の前提 (在るもの) と、消す対象
+struct CodeBuildCase {
+    project: bool,
+    role: bool,
+    log_group: bool,
+    container: Option<&'static str>,
+}
+
+/// [`destroy_with_codebuild`] の結果
+struct CodeBuildDestroyed {
+    /// CodeBuild が build のときに作る log group の名前
+    log_group: String,
+    output: String,
+    /// DeleteLogGroup が受けた名前 (受けた順)
+    log_group_deletes: Vec<String>,
+    log_group_calls: usize,
+    project_lookups: usize,
+    /// DeleteProject が受けた名前
+    project_deletes: Vec<String>,
+    project_delete_calls: usize,
+    iam_calls: Vec<String>,
+}
+
+/// build = codebuild の container `main` (handler は `wsgi`) を、入口
+/// (`destroy_run::destroy_containers`) から消す。stack と ECR は無い状態から始める
+async fn destroy_with_codebuild(case: CodeBuildCase) -> CodeBuildDestroyed {
+    use aws_sdk_cloudwatchlogs::operation::delete_log_group::{
+        DeleteLogGroupError, DeleteLogGroupOutput,
+    };
+    use aws_sdk_cloudwatchlogs::types::error::ResourceNotFoundException;
+    use aws_sdk_codebuild::operation::batch_get_projects::BatchGetProjectsOutput;
+    use aws_sdk_codebuild::operation::delete_project::DeleteProjectOutput;
+
+    let body = "[container.main]\ndockerfile_path = \"Dockerfile\"\nbuild = \"codebuild\"\n\n\
+                [container.main.handlers.wsgi]\ncommand = \"app.wsgi\"\n";
+    let prj = Project::new(&toml("cbprj", body));
+    let (iam, ecr) = (Iam::default(), Ecr::default());
+    if case.role {
+        iam.state.lock().unwrap().trust = Some(json!({}));
+    }
+
+    let exists = case.project;
+    let lookup =
+        mock!(aws_sdk_codebuild::Client::batch_get_projects).then_compute_output(move |input| {
+            let found = exists.then(|| {
+                aws_sdk_codebuild::types::Project::builder()
+                    .name(&input.names()[0])
+                    .build()
+            });
+            BatchGetProjectsOutput::builder()
+                .set_projects(Some(found.into_iter().collect()))
+                .build()
+        });
+    let project_deletes = Arc::new(Mutex::new(Vec::new()));
+    let record = project_deletes.clone();
+    let delete_project =
+        mock!(aws_sdk_codebuild::Client::delete_project).then_compute_output(move |input| {
+            let name = input.name().expect("name").to_string();
+            record.lock().unwrap().push(name);
+            DeleteProjectOutput::builder().build()
+        });
+    // 在る log group は、CodeBuild のものだけ (handler の log group は無い)
+    let log_group_deletes = Arc::new(Mutex::new(Vec::new()));
+    let record = log_group_deletes.clone();
+    let codebuild_log_group = case.log_group;
+    let delete_log_group = mock!(aws_sdk_cloudwatchlogs::Client::delete_log_group)
+        .then_compute_response(move |input| {
+            let name = input.log_group_name().expect("name").to_string();
+            let found = codebuild_log_group && name.starts_with("/aws/codebuild/");
+            record.lock().unwrap().push(name);
+            if found {
+                return MockResponse::Output(DeleteLogGroupOutput::builder().build());
+            }
+            let meta = aws_sdk_cloudwatchlogs::error::ErrorMetadata::builder()
+                .code("ResourceNotFoundException")
+                .message("log group not found")
+                .build();
+            MockResponse::Error(DeleteLogGroupError::ResourceNotFoundException(
+                ResourceNotFoundException::builder().meta(meta).build(),
+            ))
+        });
+
+    let mut rules = vec![
+        lookup.clone(),
+        delete_project.clone(),
+        delete_log_group.clone(),
+    ];
+    rules.extend(iam.rules());
+    rules.extend(ecr.rules());
+    let cli = cli_with(&prj, &FakeSecrets::new(), &FakeCfn::new(), &rules, &[]);
+    let (ctx, _) = load_context(&cli, "prod").expect("context");
+    let prefix = crate::deploy::migrations::resource_prefix(&ctx).expect("prefix");
+    let names = crate::image_build::codebuild::Names::new(&prefix, false, "");
+    assert!(names.project.contains("cbprj"), "{}", names.project);
+
+    let mut sink = Recorded::default();
+    Box::pin(crate::deploy::destroy_run::destroy_containers(
+        &cli,
+        "prod",
+        case.container,
+        false,
+        true,
+        &mut sink,
+    ))
+    .await
+    .unwrap_or_else(|e| panic!("削除が失敗した: {e:#}\n{}", sink.stderr()));
+    let deleted_projects = project_deletes.lock().unwrap().clone();
+    let deleted_log_groups = log_group_deletes.lock().unwrap().clone();
+    CodeBuildDestroyed {
+        log_group: format!("/aws/codebuild/{}", names.project),
+        output: format!("{}{}", sink.stdout(), sink.stderr()),
+        log_group_deletes: deleted_log_groups,
+        log_group_calls: delete_log_group.num_calls(),
+        project_lookups: lookup.num_calls(),
+        project_deletes: deleted_projects,
+        project_delete_calls: delete_project.num_calls(),
+        iam_calls: iam.calls(),
+    }
+}
+
+/// `names` のうち、CodeBuild の log group の名前
+fn codebuild_log_groups(names: &[String]) -> Vec<&String> {
+    let prefix = "/aws/codebuild/";
+    names.iter().filter(|n| n.starts_with(prefix)).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_container_destroy_deletes_codebuild_log_group() {
+    let done = destroy_with_codebuild(CodeBuildCase {
+        project: true,
+        role: true,
+        log_group: true,
+        container: None,
+    })
+    .await;
+    let project = done.log_group.trim_start_matches("/aws/codebuild/");
+    assert_eq!(done.project_deletes, [project]);
+    assert_eq!(done.project_delete_calls, 1);
+    let role = format!("DeleteRole {project}-role");
+    assert_eq!(done.iam_calls, [role]);
+    // 旧命名の handler・CodeBuild・handler の順に 1 回ずつ
+    assert_eq!(done.log_group_calls, 3, "{:?}", done.log_group_deletes);
+    assert_eq!(done.log_group_deletes[1], done.log_group);
+    assert_eq!(
+        codebuild_log_groups(&done.log_group_deletes),
+        [&done.log_group]
+    );
+    let line = format!("Deleted log group: {}", done.log_group);
+    assert_eq!(done.output.matches(&line).count(), 1, "{}", done.output);
+    let deleted_at = done.output.find("CodeBuild resources were deleted.");
+    assert!(deleted_at.expect("CodeBuild の削除の表示") < done.output.find(&line).unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_container_destroy_deletes_leftover_codebuild_log_group() {
+    // 前の版の destroy の後: project も role も無く、log group だけが残っている
+    let done = destroy_with_codebuild(CodeBuildCase {
+        project: false,
+        role: false,
+        log_group: true,
+        container: None,
+    })
+    .await;
+    assert_eq!(done.project_delete_calls, 0);
+    assert_eq!(done.iam_calls, Vec::<String>::new());
+    assert_eq!(done.log_group_calls, 3, "{:?}", done.log_group_deletes);
+    assert_eq!(
+        codebuild_log_groups(&done.log_group_deletes),
+        [&done.log_group]
+    );
+    let line = format!("Deleted log group: {}", done.log_group);
+    assert_eq!(done.output.matches(&line).count(), 1, "{}", done.output);
+    assert!(!done.output.contains("CodeBuild resources were deleted."));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_container_destroy_passes_when_codebuild_log_group_is_missing() {
+    let done = destroy_with_codebuild(CodeBuildCase {
+        project: false,
+        role: false,
+        log_group: false,
+        container: None,
+    })
+    .await;
+    assert_eq!(done.project_delete_calls, 0);
+    // 在否を先に調べず、削除を 1 回だけ試みる (無ければ表示しない)
+    assert_eq!(
+        codebuild_log_groups(&done.log_group_deletes),
+        [&done.log_group]
+    );
+    assert!(
+        !done.output.contains("Deleted log group:"),
+        "{}",
+        done.output
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_single_container_destroy_keeps_codebuild_log_group() {
+    let done = destroy_with_codebuild(CodeBuildCase {
+        project: true,
+        role: true,
+        log_group: true,
+        container: Some("main"),
+    })
+    .await;
+    // CodeBuild は他の container と共有なので、project・role・log group に触らない
+    assert_eq!(done.project_lookups, 0);
+    assert_eq!(done.project_delete_calls, 0);
+    assert_eq!(done.iam_calls, Vec::<String>::new());
+    // handler の log group だけ
+    assert_eq!(done.log_group_calls, 1, "{:?}", done.log_group_deletes);
+    assert!(done.log_group_deletes[0].starts_with("/aws/lambda/"));
+    assert!(codebuild_log_groups(&done.log_group_deletes).is_empty());
+    assert!(!done.output.contains("/aws/codebuild/"), "{}", done.output);
 }

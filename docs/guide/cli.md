@@ -299,7 +299,7 @@ RDS と VPC を使わなくなる場合:
 | RDS の最終スナップショット（`<cluster>-final-<時刻>`） | 削除のたびに作成します |
 | バックアップデータ（recovery point）と vault | [`[backup]`](configuration.md#backup) の説明のとおり、既定では削除しません |
 | backup のサービスロール | DSQL の plan と共有するため、`pocket destroy`（ステージ全体）だけが削除します |
-| CodeBuild の project と role | container が共有するため、`--container` 付きの削除では残します |
+| CodeBuild の project・role・log group（`/aws/codebuild/<project 名>`） | container が共有するため、`--container` 付きの削除では残します |
 
 #### status / deploy が残りを警告したとき
 

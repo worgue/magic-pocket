@@ -4,6 +4,14 @@
 書き方は[Keep a Changelog](http://keepachangelog.com/en/1.0.0/)に基づきます。<br>
 バージョンは[Semantic Versioning](http://semver.org/spec/v2.0.0.html)に従います。
 
+## [Unreleased]
+
+### Fixed
+- `pocket destroy` と `pocket resource container destroy`（`--container` なし）が、CodeBuild の log group
+  （`/aws/codebuild/<CodeBuild の project 名>`）も削除するようになりました（今までは、CodeBuild の project と
+  role を削除した後に残っていました）。前の版で残った log group は、container の宣言を残したまま同じコマンドを
+  もう一度実行すると削除されます。`--container` 付きの削除では、今までどおり CodeBuild の資源を残します。
+
 ## [0.51.0](https://github.com/worgue/magic-pocket/releases/tag/0.51.0) - 2026-12-03
 
 ### Added
