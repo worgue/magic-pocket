@@ -237,6 +237,15 @@ CLI (`crates/pocket-cli`) の挙動は Rust のテスト (各 module の `#[cfg(
   cargo build したバイナリを pytest から実行する): プロセスの入口でしか確かめられないこと
   (引数の誤りの終了コード・`Error: ` の形・環境変数から読む stage・pocket.toml の探索・`version`) と、
   runtime と同じ入力を読んだ出力の照合 (`settings` / `django init`) だけ。AWS を呼ぶコマンドは実行しない
+  - **プロセスの入口の確認を Rust の統合テスト (`crates/pocket-cli/tests/`) へ移さない** (実測で決めた)。
+    統合テストがあると、`cargo test` は単体テストの harness に加えて bin 本体もビルドし、`jobs = 2` で
+    この 2 つの rustc が並ぶ。実測 (2026-12-07。incremental cache なしで
+    `cargo test -p magic-pocket-cli-rs --no-run` と `cargo test --all-features --no-run` を 2 回ずつ):
+    cargo は成功するが、並んだ rustc の最大 RSS の和が 3088〜3255MB (harness 約 1.8GB + bin 約 1.5GB)、
+    scope の anon が最大 2937MB で、scope が上限 (3600M) に届いた回数 (`memory.events` の `max`) が
+    459〜16773 回、VM の `memory.events` の `high` の増分が 6360〜26573 回。統合テストなし (harness だけ) は
+    anon 最大 1842MB・`max` 0 回・`high` の増分 1105〜1811 回。`-j 1` なら統合テストありでも
+    harness だけと同じ水準 (anon 最大 1800MB・`max` 0 回) だが、並列数を下げてまでは移さない
 - **runtime (Python) との取り決めは共有の vector で固定する**: `pocket context` の出力
   (`tests/data/context_vectors` の `masked_text`)、django の storage の解決
   (`tests/data/django_storages`)、managed secret の保存の形 (`tests/data/secret_store_vectors.json`。
