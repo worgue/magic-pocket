@@ -6,6 +6,39 @@
 
 ## [Unreleased]
 
+### Changed
+- **破壊的変更: CloudFront の `type = "lambda"` の route に載せた handler は、CloudFront を経由した
+  request だけを受けるようになりました**。handler の API Gateway（HTTP API）に Lambda authorizer が付き、
+  API Gateway の URL（execute-api）を直接叩いた request は、アプリの Lambda に届く前に拒否されます
+  （secret header なしは 401、値が違えば 403）。設定は要りません。`enable_origin_verify` は指定しても
+  何も変わらなくなりました（書いたままでも deploy できます。廃止予定）。
+  - execute-api の URL を直接使っている handler には `apigateway = { allow_direct = true }` を付けて
+    ください（今までどおり直接受けます）。lambda route に載せていない handler は変わりません。
+  - **0.51 以前で lambda route のある CloudFront を deploy 済みで、`enable_origin_verify = true` を
+    指定していなかった stage は、`pocket deploy` が何も変えずに止まります**。stage ごとに 1 回、
+    `pocket migrate-origin-verify --stage <stage>` を実行してから deploy してください（CloudFront 経由の
+    request を止めずに切り替わります）。移行コマンドは pocket.toml を変える前に実行します。
+  - **runtime（`magic-pocket` / `magic-pocket-rs`）は、CLI を上げて上の移行と deploy を済ませた後で
+    上げてください**。新しい runtime は起動時に project 共有の secret store を読みますが、その読み取りを
+    Lambda の role に足すのが上の deploy のためです（同時に上げると、deploy の途中で Lambda が起動に
+    失敗します）。
+  - **`external_roles = true` の project は、上げる前に、Lambda の実行 role に project 共有の
+    secret store の読み取りを足してください**（`pocket permissions roles` の出力で role を更新します。
+    deploy はこの不足を検出しません）。
+  - lambda route のある project は、managed secret を宣言していなくても、deploy に secret store の
+    権限が要ります（`POCKET_ORIGIN_VERIFY_SECRET` を project 共有の store に作るため。Secrets Manager
+    では secret が 1 つ増えることがあります）。
+  - secret を作り直したとき（rotation）は `pocket deploy` で反映します。CloudFront の更新が終わるまでの
+    数分、CloudFront 経由の request は 403 になります。
+  - 手順と応答の一覧は、設定リファレンスの「origin verify」を参照してください。
+
+### Added
+- `pocket migrate-origin-verify`: 上の切り替えのための移行コマンドです（CloudFront の origin に
+  secret header を付けます。移行が済んだ stage では何も書きません。後の版で削除します）。
+- Django の system check `pocket.W001`: origin verify の secret の env があるのに `MIDDLEWARE` に
+  `pocket.django.origin_verify.OriginVerifyMiddleware` が無いと警告します（入れないと、`REMOTE_ADDR` が
+  CloudFront のエッジの IP になります。直接の request は middleware が無くても通りません）。
+
 ### Fixed
 - `pocket destroy` と `pocket resource container destroy`（`--container` なし）が、CodeBuild の log group
   （`/aws/codebuild/<CodeBuild の project 名>`）も削除するようになりました（今までは、CodeBuild の project と

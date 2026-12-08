@@ -1107,6 +1107,7 @@ apigateway = { domain = "example.com" }
 | `domain` | str \| None | None | カスタムドメイン |
 | `create_records` | bool | `true` | Route53レコードを自動作成 |
 | `hosted_zone_id_override` | str \| None | None | ホストゾーンIDを明示指定 |
+| `allow_direct` | bool | `false` | CloudFront の lambda route に載せた handler で、API Gateway の URL（execute-api）への直接の request も受ける（[origin verify](#origin-verify) 参照。lambda route に載せていない handler では意味を持ちません） |
 
 !!! warning "create_records=False 利用時の orphan に注意"
     `create_records = false` を指定すると、Route53 の A レコードに加えて
@@ -1643,7 +1644,7 @@ routes = [
 | `basic_auth` | str \| None | None | distribution 全体の Basic 認証用 managed secret 名（`type = "basic_auth_credential"`。下記 [basic_auth](#cloudfrontbasic_auth) 参照） |
 | `managed_assets` | str \| None | None | ステージ別アセットのディレクトリ（下記参照） |
 | `waf` | dict \| None | None | WAFv2 IP allowlist を attach（下記 [waf](#waf) 参照） |
-| `enable_origin_verify` | bool | `false` | origin 直叩き防止 + 詐称耐性 client IP（下記 [origin verify](#origin-verify-enable_origin_verify) 参照） |
+| `enable_origin_verify` | bool | `false` | **廃止予定（指定しても何も変わりません）**。lambda route があれば origin verify は常に有効です（下記 [origin verify](#origin-verify) 参照） |
 
 ### cloudfront.basic_auth
 
@@ -1848,7 +1849,7 @@ header = "SMOKE_ALLOW_SECRET"
 - `path` / `header` の**少なくとも一方が必要**です。両方指定した場合は AND
   (その path かつ secret 持ちのみ allow) になります
 - `header` の secret は **toml に値を書かず**、pocket が自動生成して
-  SSM に保存します (`enable_origin_verify` の `POCKET_ORIGIN_VERIFY_SECRET` と
+  SSM に保存します ([origin verify](#origin-verify) の `POCKET_ORIGIN_VERIFY_SECRET` と
   同じ managed secret 経路)。ヘッダ名は `x-pocket-waf-allow` 固定です
 - `header` を使う場合は `[container.main]` が必要です (secret の保存先のため)
 - allow_rules は **WAF を弱める宣言**なので、deploy のたびに一覧が表示されます。
@@ -1873,7 +1874,7 @@ curl -H "x-pocket-waf-allow: $SECRET" https://example.com/api/smoke/health
 !!! note "secret 値は WAF ルールに焼き込まれます"
     header rule の期待値は WebACL の rule 定義 (CFn template) に含まれます。
     `cloudformation:GetTemplate` / `wafv2:GetWebACL` が可能な principal からは
-    値が見える点は `enable_origin_verify` の origin custom header と同じ
+    値が見える点は origin verify の origin custom header と同じ
     exposure class です。
 
 #### rate_limits
@@ -1989,54 +1990,90 @@ WebACL が CloudFront に紐付いたままだと WAF の stack を削除でき�
 - `--name` を省くと、waf 宣言が残っている cloudfront だけが対象になります。宣言を消した後の
   stack は対象に入らないので、`--name` で指定してください。
 
-### origin verify (enable_origin_verify)
+### origin verify
 
-CloudFront 配下の origin (lambda / API Gateway、将来は Fargate/ALB) で、
-**アクセス元 client IP を詐称耐性をもって取得**し、かつ **origin への直叩きを
-禁止**する仕組みを一括で有効化します。
+CloudFront の `type = "lambda"` の route に載せた handler は、**CloudFront を経由した request だけを
+受けます**。API Gateway の URL（`https://<api-id>.execute-api.<region>.amazonaws.com/`）を直接叩いた
+request は、API Gateway が拒否し、アプリの Lambda は起動しません。設定は要りません
+（lambda route があれば常に有効です）。
 
 ```toml
 [cloudfront.web]
 routes = [
     { type = "lambda", handler = "main.wsgi", is_default = true },
 ]
-enable_origin_verify = true
 ```
 
-`enable_origin_verify = true` で deploy すると magic-pocket が次の 3 点を turnkey で
-構成します。secret header 名 / env 名 / viewer IP header 名はすべて **magic-pocket の
-内部実装詳細**で、利用者が知る必要はありません (repo 跨ぎの名前合わせを発生させない)。
+lambda route がある stage に deploy すると、magic-pocket が次を構成します。secret header 名 / env 名 /
+viewer IP header 名はすべて magic-pocket の内部の取り決めで、利用者が合わせる必要はありません。
 
-1. **secret の自動生成・管理**: managed secret `POCKET_ORIGIN_VERIFY_SECRET`
-   (`type = "origin_verify_secret"`) を自動注入し、生成・保存 (SM/SSM)・IAM・Lambda
-   runtime env 注入の既存経路に乗せます。利用者が secret を宣言する必要はありません。
-2. **origin 直叩き禁止**: CloudFront → origin のリクエストに secret custom header
-   (`X-Pocket-Origin-Verify`) を付与します。viewer が同名 header を送っても CloudFront
-   が上書きするため詐称不可。同じ secret 値が Lambda runtime env にも入るので、
-   バックエンドは「自分宛のリクエストが CloudFront 経由か」をバックエンド非依存に
-   判定できます (Lambda でも Fargate でも同じコード)。
-3. **検証 + `REMOTE_ADDR` 正規化 middleware**: 同梱の
-   `pocket.django.origin_verify.OriginVerifyMiddleware` が secret header を検証し、
-   CloudFront 経由のときだけ詐称耐性のある viewer IP を `REMOTE_ADDR` に上書きします。
+1. **secret の生成と保存**: managed secret `POCKET_ORIGIN_VERIFY_SECRET`
+   (`type = "origin_verify_secret"`) を project 共有の secret store に作り、lambda route に載せた
+   handler を持つ container の Lambda に env として入れます。利用者が secret を宣言する必要はありません。
+2. **CloudFront → origin の secret header**: CloudFront が origin への request に
+   `X-Pocket-Origin-Verify` を付けます。viewer が同名の header を送っても CloudFront が上書きします。
+3. **API Gateway の Lambda authorizer**: lambda route に載せた handler の HTTP API の全 route に
+   authorizer を付けます。authorizer は secret header の値を照合し、合わない request を拒否します
+   （container ごとに小さな Lambda が 1 つ増えます。`{prefix}origin-verify-{container 名}`）。
+4. **viewer の IP**: CloudFront Function が、viewer の IP（CloudFront が TCP 接続から得る値で、
+   viewer は詐称できません）を `X-Pocket-Viewer-Ip` に載せます。アプリは同梱の middleware で、
+   secret header を確かめた request でだけ、この値を client IP として使います（下記）。
 
-#### 詐称耐性 client IP (デフォルト ON、flag 非依存)
+lambda route に載せていない handler（`apigateway = {}` だけで直接公開している API）には、
+authorizer は付きません（今までどおり直接受けます）。
 
-lambda route には、`enable_origin_verify` の有無に関わらず CloudFront Function が
-`event.viewer.ip` (CloudFront が TCP 接続から取得する viewer IP。viewer が詐称不可) を
-`X-Pocket-Viewer-Ip` header に載せて origin に転送します。これは純粋に加算的で
-キャッシュにも影響しないため、デフォルト挙動です。
+!!! note "`enable_origin_verify` は廃止予定です"
+    以前はこの仕組みを `enable_origin_verify = true` で有効にしていました。今は lambda route が
+    あれば常に有効なので、指定しても何も変わりません（書いたままでも deploy できます。次の
+    メジャーな整理で削除する予定なので、消しておくことを勧めます）。
 
-- `requestContext.sourceIp` (API GW) は CloudFront エッジの IP で真の client ではなく、
-  API GW 固有なので Fargate 移行で消えます。
-- `X-Forwarded-For` 左端は viewer が prepend して詐称可能です。
-- magic-pocket は managed `AllViewerExceptHostHeader` origin request policy を使い続け
-  (API GW の Host 整合性を壊さないため)、viewer IP は **CloudFront Function が付与する
-  通常 header** として転送します。origin request policy の差し替えは行いません。
+#### 直接の request への応答
 
-#### Django middleware の組み込み
+| request | 応答 | アプリの Lambda |
+|------|------|------|
+| CloudFront 経由 | アプリの応答 | 起動する |
+| execute-api を直接・secret header なし | **401**（API Gateway が authorizer を呼ばずに返す） | 起動しない |
+| execute-api を直接・secret header の値が違う | **403** | 起動しない |
+| authorizer の障害（エラー・timeout・throttle） | **500**（通さない側に倒れます） | 起動しない |
 
-`MIDDLEWARE` の **最前段** に追加してください (`REMOTE_ADDR` を読む django-axes /
-DRF throttling / ratelimit / access log より前に走らせる必要があるため)。
+- 正しい値の照合結果は、API Gateway が 3600 秒キャッシュします（CloudFront 経由の request で
+  authorizer が動くのは、ほぼ 1 時間に 1 回です）。authorizer は外部の API を呼びません。
+- でたらめな値を毎回変えて送られると、その都度 authorizer（128MB・数 ms）が動きます。今までは同じ
+  request がアプリの Lambda を起動していたので、負荷は小さくなります。account の同時実行数の枠を
+  使い切る量の request では authorizer が throttle されて 500 になりえます（その量なら、authorizer が
+  無くてもアプリの Lambda が止まります）。reserved concurrency と stage の throttling は設定しません。
+- 費用: authorizer の Lambda の実行（上のとおり僅か）と log group（保持 365 日）。secret store が
+  Secrets Manager で、project 共有の managed secret をまだ持っていない project は、secret が 1 つ
+  増えます。SSM は増えません。
+
+#### 直接の request も受ける (allow_direct)
+
+lambda route に載せた handler で、execute-api への直接の request も受けたいとき（外部の webhook の
+宛先に execute-api の URL を登録している等）は、handler に `allow_direct = true` を付けます。
+
+```toml
+[container.main.handlers.wsgi]
+command = "pocket.django.lambda_handlers.wsgi_handler"
+apigateway = { allow_direct = true }
+```
+
+- その handler の API には authorizer が付きません（直接の request もアプリに届きます）。
+- **`allow_direct = true` の handler には、下記の middleware を入れないでください**。middleware は
+  secret header の無い request を 403 にするので、直接の経路が通らなくなります。この handler で
+  CloudFront 経由の viewer の IP を得る手段は、今はありません。
+- **execute-api を直接使っていた handler を、初めて lambda route に載せるとき**は、乗り換えが済むまで
+  `allow_direct = true` を付けてください。付けずに deploy すると、container の更新で直接の経路が閉じ、
+  CloudFront の更新が終わるまで（数分）どちらの経路も通りません。
+
+#### client IP (middleware)
+
+viewer の IP を使う（rate limit・ログイン試行の制限・アクセスログ等）なら、同梱の middleware を
+入れます。**入れなくても直接の request は通りませんが、client IP は CloudFront のエッジの IP に
+なります**（`requestContext.sourceIp` は CloudFront のエッジの IP で、`X-Forwarded-For` の左端は
+viewer が詐称できます）。
+
+Django は `MIDDLEWARE` の**先頭**に足します（`REMOTE_ADDR` を読む django-axes / DRF throttling /
+ratelimit / access log より前に走らせるため）。
 
 ```python
 MIDDLEWARE = [
@@ -2046,32 +2083,89 @@ MIDDLEWARE = [
 ]
 ```
 
-middleware の挙動:
-
-| 状況 | 挙動 |
+| 状況 | middleware の挙動 |
 |------|------|
-| env secret 未設定 (local/dev、CloudFront 無し) | **no-op**。生の `REMOTE_ADDR` を passthrough |
-| secret header が一致 (CloudFront 経由) | `X-Pocket-Viewer-Ip` を `REMOTE_ADDR` に正規化 |
-| secret header が無い / 不一致 (origin 直叩き) | **403** で拒否 |
+| secret の env が無い（local / lambda route に載っていない handler） | 何もしない。`REMOTE_ADDR` はそのまま |
+| secret header が一致（CloudFront 経由） | `X-Pocket-Viewer-Ip` を `REMOTE_ADDR` に入れる |
+| secret header が無い / 不一致 | **403** で拒否（通常は API Gateway が先に拒否するので、届くのは `allow_direct = true` の handler への直接の request だけです） |
 
-!!! note "直叩き時に `REMOTE_ADDR = None` にしない理由"
-    `REMOTE_ADDR` を読む consumer (DRF throttle の `get_ident`、django-axes、access
-    log) は str 前提で、`None` は 500 を誘発します。`enable_origin_verify` 有効 +
-    secret 無しは「origin 直叩き」なので 403 で弾くのが綺麗です (理想は API Gateway
-    段で Django に到達させない)。無効時 (local/dev) は生 `REMOTE_ADDR` を passthrough
-    するので local は壊れません。
+viewer の IP を読むのは middleware だけです（Lambda の入口は読みません）。secret header を
+確かめていない request の `X-Pocket-Viewer-Ip` は使いません。
 
-!!! note "secret rotation"
-    secret は managed secret なので `pocket` の rotate 経路で再生成し、`pocket deploy`
-    で CloudFront origin header (CFn) と Lambda env (SM/SSM) の両方が同値に更新されます。
+!!! note "入れ忘れは Django の system check が警告します (`pocket.W001`)"
+    secret の env があるのに `MIDDLEWARE` に `OriginVerifyMiddleware` が無いと、Django の
+    system check が警告 `pocket.W001` を出します。出るのは secret の env がある所、つまり Lambda の
+    中で動く management command（`pocket django manage` や deploy 後の migrate の出力と log）と、
+    `POCKET_STAGE` を付けて手元で動かした `manage.py check` です（deploy 中に手元で動く
+    collectstatic では出ません）。警告なので deploy は止まりません。client IP を使わない・
+    `allow_direct = true` の handler で middleware を入れられないときは、
+    `SILENCED_SYSTEM_CHECKS = ["pocket.W001"]` で消せます。
+
+#### secret を作り直すとき (rotation)
+
+secret を作り直したら、**`pocket deploy` で反映してください**（container → CloudFront の順に
+新しい値になります）。
+
+- container の更新から CloudFront の更新が終わるまでの数分、CloudFront 経由の request は 403 に
+  なります（通さない側に倒れます。無停止の rotation はありません）。
+- CloudFront の stack だけを先に更新しないでください。新しい値を古い authorizer が拒否し、その
+  結果が API Gateway に最長 1 時間キャッシュされます。
+- 照合結果のキャッシュ（3600 秒）があるので、作り直した後も古い値は最長 1 時間通ります。
+
+#### 前の版から上げるとき {#origin-verify-upgrade}
+
+0.51 以前で lambda route のある CloudFront を deploy 済みで、`enable_origin_verify = true` を
+指定していなかった stage は、CloudFront がまだ secret header を送っていません。そのまま container に
+authorizer を付けると CloudFront 経由が止まるので、新しい版の `pocket deploy`（`pocket promote` /
+`pocket django deploy` / `pocket resource container update` も同じ）は、**何も変えずに止まり**、
+次の移行コマンドを案内します。
+
+```bash
+# stage ごとに 1 回。pocket.toml を変える前に実行する
+pocket migrate-origin-verify --stage=prod
+pocket deploy --stage=prod        # Django は pocket django deploy
+```
+
+1. **（`external_roles = true` の project だけ）先に、Lambda の実行 role に project 共有の secret store の
+   読み取りを足します**。`pocket permissions roles --stage=<stage>` が出す定義で role を更新して
+   ください。足さずに上げると、Lambda が起動時に secret を読めずに止まります（deploy はこの不足を
+   検出しません）。
+2. **CLI を新しい版にして、`pocket migrate-origin-verify` を実行します**。secret が無ければ作り、
+   CloudFront の stack だけを更新して secret header を付けます（container には触れません）。この時点の
+   状態は、以前の `enable_origin_verify = true` と同じです。
+3. **`pocket deploy` を実行します**。container の API に authorizer が付きます。CloudFront は既に
+   header を送っているので、CloudFront 経由の request は止まりません。
+
+- **runtime（`magic-pocket` / `magic-pocket-rs`）は、上の 3 が済んでから上げてください**。新しい
+  runtime は起動時に project 共有の secret store を読みますが、その読み取りを Lambda の role に足すのは
+  3 の deploy です。runtime を同時に上げると、3 の途中（image の差し替えから stack の更新が終わる
+  まで）で Lambda が起動に失敗します。3 の後で runtime を上げてもう一度 deploy すれば、止まりません。
+- **移行コマンドは、pocket.toml を変える前に実行してください**。今の pocket.toml で CloudFront の
+  stack を描くので、新しい route を同時に足していると、参照先がまだ無くて失敗することがあります。
+- 移行が済んだ stage・`enable_origin_verify = true` だった stage・新しく作る stage では、移行コマンドは
+  何も書かずに「不要」と表示して終わります。CI から deploy しているなら、deploy の前に移行コマンドを
+  1 行足しておけば止まりません。
+- **上げる前に、execute-api の URL を直接使っている処理が無いかを確かめてください**（外部の webhook の
+  宛先・監視・他のサービスからの呼び出し）。あれば、その handler に `allow_direct = true` を付けるか、
+  宛先を CloudFront の URL に変えます。
+- deploy に使う権限: lambda route のある project は、managed secret を宣言していなくても secret store
+  の権限が要るようになります（[`pocket permissions list`](cli.md#pocket-permissions) で確かめられます）。
+
+確かめ方（deploy 後）:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' https://<api-id>.execute-api.<region>.amazonaws.com/   # 401
+curl -s -o /dev/null -w '%{http_code}\n' -H 'X-Pocket-Origin-Verify: x' \
+  https://<api-id>.execute-api.<region>.amazonaws.com/                                          # 403
+curl -s -o /dev/null -w '%{http_code}\n' https://<CloudFront の domain>/                        # 今までどおり
+```
 
 #### axum (Rust) middleware の組み込み
 
 Rust container には magic-pocket-rs 同梱の axum middleware (feature `axum`) を使います。
-挙動は Django 版と同じで、secret の env 注入は `set_envs()` が自動で行います。
+挙動は Django 版と同じで、secret の env 注入は `set_envs()` が自動で行います
+（入れ忘れを検査する手段は無いので、client IP を使うなら忘れずに入れてください）。
 組み込み方は「[Rust 連携](rust.md#origin-verify-middleware)」を参照してください。
-    rotate 直後は、新 header を受け取る warm Lambda がまだ旧 env を保持する一瞬の窓で
-    403 になり得ます (cold start で解消)。無停止 rotation が必要な場合は別途検討します。
 
 ### redirect_from
 

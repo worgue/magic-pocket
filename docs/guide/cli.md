@@ -358,6 +358,26 @@ pocket cleanup-deprecated --stage=dev
 - IAM ロールは全 region 共通です。複数 region で pocket を使っている場合は、全 region の更新後に実行してください。
 - `-y` / `--yes` で確認プロンプトを省略できます。
 
+### pocket migrate-origin-verify
+
+0.51 以前で deploy した stage を、[origin verify](configuration.md#origin-verify) が常に有効な版へ
+上げるときに、**stage ごとに 1 回**実行します（`pocket deploy` の前）。
+
+```bash
+pocket migrate-origin-verify --stage=prod
+```
+
+- lambda route のある CloudFront のうち、origin への secret header をまだ付けていないものを探し、
+  secret が無ければ作って、その CloudFront の stack だけを更新します（container には触れません）。
+- 該当する CloudFront が無ければ、何も書かずに「不要」と表示して正常終了します（何度実行しても
+  かまいません。CI では deploy の前に置けます）。
+- 移行が要る stage では、`pocket deploy` / `pocket promote` / `pocket django deploy` /
+  `pocket resource container create|update` が、何も変えずに止まってこのコマンドを案内します。
+- 手順の全体と注意（pocket.toml を変える前に実行する・runtime は後から上げる・`external_roles` の
+  role）は「[前の版から上げるとき](configuration.md#origin-verify-upgrade)」を参照してください。
+
+このコマンドは移行のためのもので、後の版で削除します。
+
 ### pocket static {#pocket-static}
 
 `versioning = "object_hash"` のルート（[設定ファイル - object_hash](configuration.md#object_hash)）の静的ファイルを、内容 hash 付きの immutable key で S3 に上げます。deploy はこのルートに触りません。

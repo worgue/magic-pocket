@@ -47,11 +47,11 @@ def check_origin_verify_middleware(app_configs=None, **kwargs) -> list[checks.Wa
         return []
     return [
         checks.Warning(
-            "CloudFront の lambda route に載せた handler ですが、MIDDLEWARE に "
-            f"'{ORIGIN_VERIFY_MIDDLEWARE}' がありません。このままでは "
-            "REMOTE_ADDR が viewer ではなく CloudFront の IP になり、IP を使う処理 "
-            "(rate limit・ログイン試行の制限・アクセスログ) が正しく動きません。",
-            hint=f"MIDDLEWARE の先頭に '{ORIGIN_VERIFY_MIDDLEWARE}' を足してください。",
+            "CloudFront 経由の request の client IP (REMOTE_ADDR) が CloudFront の"
+            "エッジの IP のままです。viewer の IP を使うなら MIDDLEWARE の先頭に "
+            f"'{ORIGIN_VERIFY_MIDDLEWARE}' を足してください。client IP を使わない・"
+            "execute-api を直接受ける handler (allow_direct = true) なら、"
+            'SILENCED_SYSTEM_CHECKS = ["pocket.W001"] で消せます。',
             id="pocket.W001",
         )
     ]
