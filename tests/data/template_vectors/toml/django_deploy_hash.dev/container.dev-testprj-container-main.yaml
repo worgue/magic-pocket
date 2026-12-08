@@ -91,17 +91,9 @@ Resources:
 
   "WsgiApiGatewayManagedOverrides":
     Type: AWS::ApiGatewayV2::ApiGatewayManagedOverrides
-    DependsOn:
-      - "WsgiOriginVerifyPermission"
     Properties:
       ApiId:
         Ref: "WsgiApi"
-      # quick create が作る $default route。ANY /{proxy+} と両方に認可を付ける
-      # (片方だけだと、もう片方から素通りする)
-      Route:
-        AuthorizationType: CUSTOM
-        AuthorizerId:
-          Ref: "WsgiOriginVerifyAuthorizer"
       Stage:
         AutoDeploy: true
         AccessLogSettings:
@@ -132,6 +124,27 @@ Resources:
       ApiId:
         Ref: "WsgiApi"
       RouteKey: "ANY /{proxy+}"
+      AuthorizationType: CUSTOM
+      AuthorizerId:
+        Ref: "WsgiOriginVerifyAuthorizer"
+      Target:
+        Fn::Join:
+          - /
+          - - integrations
+            - Ref: "WsgiIntegration"
+
+  # "/" は ANY /{proxy+} に合わず、quick create が作る $default route (認可なし) に落ちる。
+  # ANY / を認可つきで足して、$default に届く request を無くす ($default の認可を
+  # ApiGatewayManagedOverrides の Route で変える更新は、既存の stack で InternalFailure になる)
+  "WsgiRootRoute":
+    Type: AWS::ApiGatewayV2::Route
+    DependsOn:
+      - "WsgiIntegration"
+      - "WsgiOriginVerifyPermission"
+    Properties:
+      ApiId:
+        Ref: "WsgiApi"
+      RouteKey: "ANY /"
       AuthorizationType: CUSTOM
       AuthorizerId:
         Ref: "WsgiOriginVerifyAuthorizer"

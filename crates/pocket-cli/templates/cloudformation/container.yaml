@@ -168,21 +168,9 @@ Resources:
 
   "{{ handler.key|capitalize }}ApiGatewayManagedOverrides":
     Type: AWS::ApiGatewayV2::ApiGatewayManagedOverrides
-    # {% if handler.apigateway.origin_verify %}
-    DependsOn:
-      - "{{ handler.key|capitalize }}OriginVerifyPermission"
-    # {% endif %}
     Properties:
       ApiId:
         Ref: "{{ handler.key|capitalize }}Api"
-      # {% if handler.apigateway.origin_verify %}
-      # quick create が作る $default route。ANY /{proxy+} と両方に認可を付ける
-      # (片方だけだと、もう片方から素通りする)
-      Route:
-        AuthorizationType: CUSTOM
-        AuthorizerId:
-          Ref: "{{ handler.key|capitalize }}OriginVerifyAuthorizer"
-      # {% endif %}
       Stage:
         AutoDeploy: true
         AccessLogSettings:
@@ -219,12 +207,38 @@ Resources:
       AuthorizationType: CUSTOM
       AuthorizerId:
         Ref: "{{ handler.key|capitalize }}OriginVerifyAuthorizer"
+      # {% else %}
+      # 明示する。指定を消すだけでは、付いていた認可が AWS 側で外れない
+      AuthorizationType: NONE
       # {% endif %}
       Target:
         Fn::Join:
           - /
           - - integrations
             - Ref: "{{ handler.key|capitalize }}Integration"
+  # {% if handler.apigateway.origin_verify %}
+
+  # "/" は ANY /{proxy+} に合わず、quick create が作る $default route (認可なし) に落ちる。
+  # ANY / を認可つきで足して、$default に届く request を無くす ($default の認可を
+  # ApiGatewayManagedOverrides の Route で変える更新は、既存の stack で InternalFailure になる)
+  "{{ handler.key|capitalize }}RootRoute":
+    Type: AWS::ApiGatewayV2::Route
+    DependsOn:
+      - "{{ handler.key|capitalize }}Integration"
+      - "{{ handler.key|capitalize }}OriginVerifyPermission"
+    Properties:
+      ApiId:
+        Ref: "{{ handler.key|capitalize }}Api"
+      RouteKey: "ANY /"
+      AuthorizationType: CUSTOM
+      AuthorizerId:
+        Ref: "{{ handler.key|capitalize }}OriginVerifyAuthorizer"
+      Target:
+        Fn::Join:
+          - /
+          - - integrations
+            - Ref: "{{ handler.key|capitalize }}Integration"
+  # {% endif %}
 
   "{{ handler.key|capitalize }}Integration":
     Type: AWS::ApiGatewayV2::Integration

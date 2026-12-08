@@ -10,7 +10,9 @@
 - **破壊的変更: CloudFront の `type = "lambda"` の route に載せた handler は、CloudFront を経由した
   request だけを受けるようになりました**。handler の API Gateway（HTTP API）に Lambda authorizer が付き、
   API Gateway の URL（execute-api）を直接叩いた request は、アプリの Lambda に届く前に拒否されます
-  （secret header なしは 401、値が違えば 403）。設定は要りません。`enable_origin_verify` は指定しても
+  （secret header なしは 401、値が違えば 403）。設定は要りません。container の stack の template は、
+  lambda route の有無に関わらず変わります（`ANY /{proxy+}` の route に `AuthorizationType: NONE` を
+  明示するため。次の deploy で stack が更新されます）。`enable_origin_verify` は指定しても
   何も変わらなくなりました（書いたままでも deploy できます。廃止予定）。
   - execute-api の URL を直接使っている handler には `apigateway = { allow_direct = true }` を付けて
     ください（今までどおり直接受けます）。lambda route に載せていない handler は変わりません。
@@ -21,7 +23,8 @@
   - **runtime（`magic-pocket` / `magic-pocket-rs`）は、CLI を上げて上の移行と deploy を済ませた後で
     上げてください**。新しい runtime は起動時に project 共有の secret store を読みますが、その読み取りを
     Lambda の role に足すのが上の deploy のためです（同時に上げると、deploy の途中で Lambda が起動に
-    失敗します）。
+    失敗します）。`allow_direct` は新しい runtime が要るので、runtime を上げる deploy と同時か、
+    その後に足します（古い runtime は pocket.toml を読めずに起動に失敗します）。
   - **`external_roles = true` の project は、上げる前に、Lambda の実行 role に project 共有の
     secret store の読み取りを足してください**（`pocket permissions roles` の出力で role を更新します。
     deploy はこの不足を検出しません）。

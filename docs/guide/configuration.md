@@ -2144,6 +2144,9 @@ pocket deploy --stage=prod        # Django は pocket django deploy
   runtime は起動時に project 共有の secret store を読みますが、その読み取りを Lambda の role に足すのは
   3 の deploy です。runtime を同時に上げると、3 の途中（image の差し替えから stack の更新が終わる
   まで）で Lambda が起動に失敗します。3 の後で runtime を上げてもう一度 deploy すれば、止まりません。
+- **`allow_direct` は新しい runtime が要ります**（古い runtime は、知らない項目のある pocket.toml を
+  読めずに起動に失敗します）。`allow_direct = true` は、runtime を上げる deploy と同時か、その後に
+  足してください。
 - **移行コマンドは、pocket.toml を変える前に実行してください**。今の pocket.toml で CloudFront の
   stack を描くので、新しい route を同時に足していると、参照先がまだ無くて失敗することがあります。
 - 移行が済んだ stage・`enable_origin_verify = true` だった stage・新しく作る stage では、移行コマンドは

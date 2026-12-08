@@ -86,6 +86,8 @@ Resources:
       ApiId:
         Ref: "ApiApi"
       RouteKey: "ANY /{proxy+}"
+      # 明示する。指定を消すだけでは、付いていた認可が AWS 側で外れない
+      AuthorizationType: NONE
       Target:
         Fn::Join:
           - /
