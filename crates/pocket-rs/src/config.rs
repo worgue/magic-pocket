@@ -474,16 +474,20 @@ fn pocket_config_from_settings(
     let s3_bucket_name = s3_bucket_name(settings, stage);
 
     // 自動注入 managed secret (Python の pocket.context._injected_managed_specs と
-    // 同じ導出)。origin verify の検証用 secret (どれかの cloudfront に lambda route が
-    // あれば必ず要る。enable_origin_verify の宣言には依らない) と waf.allow_rules の
-    // header secret は shared store の managed 扱いで runtime env に載せる
+    // 同じ導出)。origin verify の検証用 secret (自 container の handler がどれかの
+    // cloudfront の lambda route に載っていれば必ず要る。enable_origin_verify の宣言には
+    // 依らない) と waf.allow_rules の header secret は shared store の managed 扱いで
+    // runtime env に載せる
     let mut injected: Vec<(String, ManagedSecretSpec)> = Vec::new();
-    let has_lambda_route = settings
+    let on_lambda_route = settings
         .cloudfront
         .values()
         .flat_map(|c| c.routes.iter())
-        .any(|r| r.r#type == settings_model::RouteType::Lambda);
-    if has_lambda_route {
+        .filter(|r| r.r#type == settings_model::RouteType::Lambda)
+        .filter_map(|r| r.handler.as_deref())
+        .filter_map(|reference| reference.split_once('.'))
+        .any(|(c_name, _)| c_name == container_name);
+    if on_lambda_route {
         injected.push((
             ORIGIN_VERIFY_SECRET_KEY.to_string(),
             ManagedSecretSpec {
@@ -1139,6 +1143,14 @@ routes = [{ is_default = true, type = "lambda", handler = "v2.wsgi" }]
         assert!(shared.managed.contains_key(ORIGIN_VERIFY_SECRET_KEY));
         // mydjango の無印 managed は v2 の view には載らない
         assert!(!shared.managed.contains_key("SECRET_KEY"));
+
+        // lambda route に載っていない container (mydjango) の view には origin verify の
+        // secret を載せない (env に入ると、そこに入れた middleware が直接の request を拒否する)
+        let other = load_config_from_str(toml, "dev", Some("mydjango")).unwrap();
+        assert!(other.secrets.unwrap().managed.contains_key("SECRET_KEY"));
+        assert!(other
+            .shared_secrets
+            .is_none_or(|shared| !shared.managed.contains_key(ORIGIN_VERIFY_SECRET_KEY)));
     }
 
     #[test]

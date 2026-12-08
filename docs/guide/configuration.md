@@ -2061,6 +2061,10 @@ apigateway = { allow_direct = true }
 - **`allow_direct = true` の handler には、下記の middleware を入れないでください**。middleware は
   secret header の無い request を 403 にするので、直接の経路が通らなくなります。この handler で
   CloudFront 経由の viewer の IP を得る手段は、今はありません。
+- secret の env は container 単位で入ります。lambda route に載せた handler と**同じ container** にある、
+  直接公開している他の handler（lambda route に載せていない API）も、middleware を入れると直接の
+  request が 403 になります。直接公開する API と middleware を併用するなら、container を分けてください
+  （lambda route に載った handler が 1 つも無い container には、secret の env は入りません）。
 - **execute-api を直接使っていた handler を、初めて lambda route に載せるとき**は、乗り換えが済むまで
   `allow_direct = true` を付けてください。付けずに deploy すると、container の更新で直接の経路が閉じ、
   CloudFront の更新が終わるまで（数分）どちらの経路も通りません。

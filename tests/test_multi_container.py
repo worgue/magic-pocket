@@ -445,3 +445,27 @@ def test_multi_container_naming():
     assert v2.handlers["worker"].sqs.name == "dev-testprj-pocket-v2-worker"
     assert django.ecr_name == "dev-testprj-pocket-mydjango-lambda"
     assert v2.ecr_name == "dev-testprj-pocket-v2-lambda"
+
+
+def test_origin_verify_secret_only_on_lambda_route_containers():
+    """origin verify の secret は、lambda route に載った container だけに入る。
+
+    載っていない container の env に入ると、そこに入れた OriginVerifyMiddleware が
+    直接の request (その container は API を直接公開している) を拒否し始める。
+    """
+    data = _two_container_data()
+    data["cloudfront"]["web"]["routes"] = [
+        {"type": "lambda", "handler": "mydjango.wsgi", "is_default": True},
+    ]
+    context = Context.from_settings(settings.Settings.model_validate(data))
+    on_route = context.container["mydjango"].shared_secrets
+    assert on_route is not None
+    assert "POCKET_ORIGIN_VERIFY_SECRET" in on_route.managed
+    off_route = context.container["v2"].shared_secrets
+    assert off_route is None or "POCKET_ORIGIN_VERIFY_SECRET" not in off_route.managed
+    # store に作る側 (project 全体の view) には載る
+    assert context.secrets is not None
+    assert "POCKET_ORIGIN_VERIFY_SECRET" in context.secrets.managed
+    # authorizer も付かない
+    assert context.container["v2"].use_origin_verify is False
+    assert context.container["mydjango"].use_origin_verify is True

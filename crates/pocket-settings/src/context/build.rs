@@ -201,10 +201,19 @@ impl<'a> Builder<'a> {
             .filter_map(|r| r.handler.as_deref().filter(|h| !h.is_empty()))
     }
 
-    /// `_injected_managed_specs`
-    fn injected_managed_specs(&self) -> OrderedMap<ManagedSecretSpec> {
+    /// `_injected_managed_specs`。`container` を渡すと、その container の view に載せるもの
+    /// だけを返す (origin verify は、lambda route に載った handler を持つ container だけ)
+    fn injected_managed_specs(
+        &self,
+        container: Option<&str>,
+    ) -> Result<OrderedMap<ManagedSecretSpec>, ContextError> {
         let mut injected = OrderedMap::default();
-        if self.lambda_route_handlers().next().is_some() {
+        let mut on_route = false;
+        for reference in self.lambda_route_handlers() {
+            let (c_name, _) = parse_handler_ref(reference)?;
+            on_route |= container.is_none_or(|name| name == c_name);
+        }
+        if on_route {
             injected.insert(
                 ORIGIN_VERIFY_SECRET_KEY,
                 managed_spec(ManagedSecretType::OriginVerifySecret),
@@ -223,7 +232,7 @@ impl<'a> Builder<'a> {
         for key in keys {
             injected.insert(key.clone(), managed_spec(ManagedSecretType::WafAllowSecret));
         }
-        injected
+        Ok(injected)
     }
 
     /// `SecretsContext.from_settings`
@@ -375,9 +384,10 @@ impl<'a> Builder<'a> {
     /// `_container_shared_secrets_context`
     fn container_shared_secrets(
         &self,
+        name: &str,
         c: &Container,
     ) -> Result<Option<SecretsContext>, ContextError> {
-        let injected = self.injected_managed_specs();
+        let injected = self.injected_managed_specs(Some(name))?;
         if c.secrets.is_none() && injected.is_empty() {
             return Ok(None);
         }
@@ -409,7 +419,7 @@ impl<'a> Builder<'a> {
 
     /// `_project_secrets_context`
     fn project_secrets(&self) -> Result<Option<SecretsContext>, ContextError> {
-        let injected = self.injected_managed_specs();
+        let injected = self.injected_managed_specs(None)?;
         let declared: Vec<&Secrets> = self
             .s
             .container
@@ -535,7 +545,7 @@ impl<'a> Builder<'a> {
             .as_ref()
             .map(|v| VpcContext::from_settings(v, &self.s.general));
         let secrets = self.container_secrets(name, c)?;
-        let shared_secrets = self.container_shared_secrets(c)?;
+        let shared_secrets = self.container_shared_secrets(name, c)?;
         let mut handlers = OrderedMap::default();
         let mut use_route53 = false;
         let mut use_sqs = false;

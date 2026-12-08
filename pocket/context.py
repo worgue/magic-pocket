@@ -387,8 +387,15 @@ class SesContext(BaseModel):
         )
 
 
-def _injected_managed_specs(root: settings.Settings) -> dict[str, ManagedSecretSpec]:
+def _injected_managed_specs(
+    root: settings.Settings, container: str | None = None
+) -> dict[str, ManagedSecretSpec]:
     """自動注入する managed secret spec (origin verify / waf allow header)。
+
+    `container` を渡すと、その container の view に載せるものだけを返す
+    (origin verify は、lambda route に載った handler を持つ container だけ。
+    載っていない container の env に secret を入れると、そこに入れた middleware が
+    直接の request を拒否し始めるため)。省略時は project 全体 (store に作るもの)。
 
     origin verify の検証用 secret (どれかの cloudfront に lambda route があれば
     必ず要る) と waf.allow_rules の header secret は
@@ -398,7 +405,8 @@ def _injected_managed_specs(root: settings.Settings) -> dict[str, ManagedSecretS
     (既存 secret との衝突は settings 側で検証済み)。
     """
     injected: dict[str, ManagedSecretSpec] = {}
-    if _lambda_route_handlers(root):
+    route_containers = {name for name, _key in _lambda_route_handlers(root)}
+    if route_containers if container is None else container in route_containers:
         injected[ORIGIN_VERIFY_SECRET_KEY] = ManagedSecretSpec(
             type="origin_verify_secret"
         )
@@ -437,16 +445,16 @@ def _container_secrets_context(
 
 
 def _container_shared_secrets_context(
-    c: settings.Container, root: settings.Settings
+    name: str, c: settings.Container, root: settings.Settings
 ) -> SecretsContext | None:
     """shared store (`{stage}-{project}-{namespace}`) の per-container view。
 
     この container の env / IAM に関わる shared store 側のキーを持つ:
     自宣言のうち shared = true の managed、自動注入 secret (origin verify は
-    lambda route を持つどの container でも検証に使うため全 container に載せる)、
+    lambda route に載った handler を持つ container だけ)、
     user secret (stored mode の正準パスは project 単位)。
     """
-    injected = _injected_managed_specs(root)
+    injected = _injected_managed_specs(root, name)
     if not (c.secrets or injected):
         return None
     base = c.secrets or root.project_secrets_base()
@@ -614,7 +622,7 @@ class ContainerContext(BaseModel):
             vpc_ctx = VpcContext.from_settings(c.vpc, root.general)
 
         secrets_ctx = _container_secrets_context(name, c, root)
-        shared_secrets_ctx = _container_shared_secrets_context(c, root)
+        shared_secrets_ctx = _container_shared_secrets_context(name, c, root)
 
         handlers = {}
         use_route53 = False
