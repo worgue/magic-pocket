@@ -159,6 +159,18 @@ enum Top {
         #[arg(long, short = 'y')]
         yes: bool,
     },
+    /// 移行用 (将来の版で消す): 既存の stage の CloudFront に origin verify の secret header を付ける。
+    ///
+    /// この版から、CloudFront の lambda route に載せた handler は CloudFront 経由の request
+    /// だけを受ける。lambda route を持つ CloudFront を前の版で deploy 済みの stage は、版を
+    /// 上げたら (pocket.toml を変える前に) stage ごとに 1 回これを実行し、続けて
+    /// `pocket deploy` を実行する。secret が無ければ作り、該当する CloudFront の stack だけを
+    /// 更新する。移行が済んだ stage では何も書かない (何度実行してもよい)
+    MigrateOriginVerify {
+        /// stage 名
+        #[arg(long, env = "POCKET_DEPLOY_STAGE")]
+        stage: String,
+    },
     /// resource 単位の操作 (状態・template・接続情報の表示など)
     Resource {
         #[command(subcommand)]
@@ -265,6 +277,9 @@ async fn run(cli: &CliEnv, args: Cli) -> Result<()> {
                 sink,
             )
             .await
+        }
+        Top::MigrateOriginVerify { stage } => {
+            deploy::origin_verify_migration::run(cli, &stage, sink).await
         }
         Top::Resource { command } => resource::run(cli, command, sink).await,
         Top::Waf { command } => waf::run(cli, command).await,

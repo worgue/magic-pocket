@@ -104,6 +104,8 @@ pub mod fake {
         pub resources: RefCell<Vec<StackResource>>,
         /// `template` が返す deploy 済みの template (stack 名 → 本文)
         pub templates: RefCell<BTreeMap<String, String>>,
+        /// true なら、create / update で渡された template を `templates` に入れる
+        pub record_templates: std::cell::Cell<bool>,
         pub calls: RefCell<Vec<String>>,
     }
 
@@ -175,6 +177,11 @@ pub mod fake {
                 &stack.name,
                 Self::description(&status, &stack.template_hash(), &pairs),
             );
+            if self.record_templates.get() {
+                self.templates
+                    .borrow_mut()
+                    .insert(stack.name.clone(), stack.body.clone());
+            }
         }
     }
 

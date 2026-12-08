@@ -304,6 +304,9 @@ impl Ops for AwsOps<'_> {
     async fn phase(&mut self, phase: Phase, sink: &mut dyn Sink) -> Result<()> {
         let sdk = &self.sdk;
         match phase {
+            Phase::OriginVerifyMigration => {
+                super::origin_verify_migration::check(sdk, &self.ctx, &self.stage).await
+            }
             Phase::InboundPrepare => {
                 let (stacks, aws) = (AwsStacks { sdk }, AwsInbound { sdk });
                 let deploy = parts::inbound_deploy(&stacks, &aws);

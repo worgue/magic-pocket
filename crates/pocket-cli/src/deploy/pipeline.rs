@@ -13,6 +13,9 @@ use crate::status::sink::Sink;
 /// リソースごとでない手順
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
+    /// origin verify の移行が済んでいない stage を、何も書く前に止める
+    /// (`origin_verify_migration`。利用者の移行が済んだ後の版で消す)
+    OriginVerifyMigration,
     /// inbound / inbound-domain の deploy 前の検査
     InboundPrepare,
     /// DEPLOY_HASH の解決結果の表示
@@ -93,6 +96,7 @@ pub async fn run_with_hook(
     sink: &mut dyn Sink,
 ) -> Result<()> {
     for phase in [
+        Phase::OriginVerifyMigration,
         Phase::InboundPrepare,
         Phase::DeployHash,
         Phase::VerifyRoles,
@@ -317,6 +321,7 @@ mod tests {
         assert_eq!(
             ops.calls,
             [
+                "OriginVerifyMigration",
                 "InboundPrepare",
                 "DeployHash",
                 "VerifyRoles",
@@ -451,6 +456,19 @@ mod tests {
         assert_eq!(error.to_string(), "update Container failed");
         assert!(!ops.calls.iter().any(|c| c == "record Container"));
         assert!(!ops.calls.iter().any(|c| c.starts_with("post ")));
+    }
+
+    /// origin verify の移行の検査は最初の手順で、失敗したら image の build (deploy init) にも
+    /// 他の検査にも進まない
+    #[tokio::test]
+    async fn test_origin_verify_migration_check_stops_before_anything_else() {
+        let mut ops = three();
+        ops.fail_on = Some("OriginVerifyMigration");
+        let error = run(&mut ops, DeployOptions::default(), &mut Recorded::default())
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "OriginVerifyMigration failed");
+        assert!(ops.calls.is_empty(), "{:?}", ops.calls);
     }
 
     #[test]

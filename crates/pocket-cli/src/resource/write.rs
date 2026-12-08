@@ -24,6 +24,7 @@ use crate::deploy::inbound_domain::AwsInboundDomain;
 use crate::deploy::interaction::{Interaction, Prompt};
 use crate::deploy::lambda::{AwsLambda, LambdaApi};
 use crate::deploy::mediator::{ErrorLevel, Mediator};
+use crate::deploy::origin_verify_migration;
 use crate::deploy::parts::{
     cloudfront_deploy, cloudfront_env, dsql_deploy, inbound_deploy, inbound_domain_deploy,
     rds_deploy, rds_env, vpc_deploy, vpc_env, Env,
@@ -179,6 +180,7 @@ pub async fn container_create(
     let sdk = cli.sdk().await.clone();
     let (context, toml_dir) = load_context(cli, stage)?;
     let c = container(cli, &context, target)?;
+    origin_verify_migration::check(&sdk, &context, stage).await?;
     if container_status(&context, &sdk, c, sink).await? != ResourceStatus::NoExist {
         sink.warning("AWS lambda container is already created.");
         return Ok(());
@@ -201,6 +203,7 @@ pub async fn container_update(
     let sdk = cli.sdk().await.clone();
     let (context, toml_dir) = load_context(cli, stage)?;
     let c = container(cli, &context, target)?;
+    origin_verify_migration::check(&sdk, &context, stage).await?;
     match container_status(&context, &sdk, c, sink).await? {
         ResourceStatus::NoExist => sink.warning("AWS lambda has not created yet."),
         ResourceStatus::Failed => sink.danger("AWS lambda has failed. Please check console."),

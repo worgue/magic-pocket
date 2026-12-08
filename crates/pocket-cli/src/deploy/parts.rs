@@ -308,6 +308,7 @@ pub async fn run(cli: &CliEnv, part: DeployPart, sink: &mut dyn Sink) -> Result<
         }
         DeployPart::ContainerCreate { stage, container } => {
             let (ctx, toml_dir) = load_context(cli, &stage)?;
+            super::origin_verify_migration::check(&sdk, &ctx, &stage).await?;
             let env = Env::new(cli, &sdk, &ctx, &toml_dir).await?;
             let aws = env.aws();
             env.deploy(&aws)
@@ -316,6 +317,7 @@ pub async fn run(cli: &CliEnv, part: DeployPart, sink: &mut dyn Sink) -> Result<
         }
         DeployPart::ContainerUpdate { stage, container } => {
             let (ctx, toml_dir) = load_context(cli, &stage)?;
+            super::origin_verify_migration::check(&sdk, &ctx, &stage).await?;
             let env = Env::new(cli, &sdk, &ctx, &toml_dir).await?;
             let aws = env.aws();
             env.deploy(&aws)

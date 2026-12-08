@@ -23,6 +23,7 @@ pub mod interaction;
 pub mod lambda;
 pub mod mediator;
 pub mod migrations;
+pub mod origin_verify_migration;
 pub mod parts;
 pub mod pipeline;
 pub mod poll;
