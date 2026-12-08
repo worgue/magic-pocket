@@ -22,21 +22,25 @@ class OriginVerifyMiddleware:
     """origin 直叩きを弾き、CloudFront 経由のときだけ真の client IP を
     `REMOTE_ADDR` に正規化する middleware。
 
-    `enable_origin_verify = true` で deploy すると magic-pocket が:
+    CloudFront の `type = "lambda"` の route に handler を載せて deploy すると
+    magic-pocket が:
 
     - CloudFront → origin に secret header (`X-Pocket-Origin-Verify`) を付与し、
       同値を Lambda runtime env (`POCKET_ORIGIN_VERIFY_SECRET`) に注入する。
+    - handler の API Gateway に Lambda authorizer を付け、secret header の無い
+      request を Lambda に届く前に拒否する (`allow_direct = true` の handler を除く)。
     - CloudFront Function が詐称不可の viewer IP を `X-Pocket-Viewer-Ip` に載せる。
 
     挙動:
 
-    - env secret が未設定 (= origin verify 無効。local / dev で CloudFront 無し)
+    - env secret が未設定 (= lambda route 無し。local / dev で CloudFront 無し)
       → **no-op**。生の `REMOTE_ADDR` を passthrough する。
     - env secret あり + request の secret header が一致 → CloudFront 経由とみなし、
       `X-Pocket-Viewer-Ip` をパースして `REMOTE_ADDR` を上書きする。
     - env secret あり + secret header が無い / 不一致 → **origin 直叩き**なので
       403 で弾く (`REMOTE_ADDR = None` は DRF throttle / django-axes 等の str 前提
-      consumer を壊すため採らない)。理想は API Gateway 段で Django に到達させない。
+      consumer を壊すため採らない)。通常は API Gateway の authorizer が先に拒否する
+      ので、ここに届くのは `allow_direct = true` の handler への直叩きだけ。
 
     `REMOTE_ADDR` を読む既存資産 (django-axes / DRF throttling / ratelimit /
     access log) より前に走らせる必要があるため、`MIDDLEWARE` の **最前段** に置く:

@@ -30,6 +30,8 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    # CloudFront 経由の request の REMOTE_ADDR を viewer の IP にする (先頭に置く)
+    "pocket.django.origin_verify.OriginVerifyMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
