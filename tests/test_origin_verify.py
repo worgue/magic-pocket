@@ -1,7 +1,9 @@
 """origin verify (詐称耐性 client IP + origin 直叩き防止) 関連のテスト。
 
-- pocket.toml schema: [cloudfront.<name>].enable_origin_verify と validation
-- context: 有効時に managed secret POCKET_ORIGIN_VERIFY_SECRET が自動注入される
+- pocket.toml schema: [cloudfront.<name>].enable_origin_verify (廃止予定・無効果) と
+  handler の apigateway.allow_direct
+- context: lambda route があれば managed secret POCKET_ORIGIN_VERIFY_SECRET が自動注入
+  され、lambda route に載った handler の API に authorizer の印が付く
 - client_ip パーサ: IPv4 / IPv6 / port 付きの各形式
 - OriginVerifyMiddleware: no-op / 403 / REMOTE_ADDR 正規化
 """
@@ -90,10 +92,13 @@ def test_enable_origin_verify_accepts_lambda_route():
 # ---------------------------------------------------------------------------
 
 
-def test_context_injects_managed_secret_when_enabled():
-    s = settings.Settings.model_validate(_settings_dict(enable=True, lambda_route=True))
+@pytest.mark.parametrize("enable", [True, False])
+def test_context_injects_managed_secret_when_lambda_route_exists(enable):
+    """lambda route があれば、enable_origin_verify の値に依らず secret を注入する。"""
+    s = settings.Settings.model_validate(
+        _settings_dict(enable=enable, lambda_route=True)
+    )
     context = Context.from_settings(s)
-    assert context.container["main"] is not None
     assert context.container["main"].shared_secrets is not None
     managed = context.container["main"].shared_secrets.managed
     assert ORIGIN_VERIFY_SECRET_KEY in managed
@@ -101,15 +106,65 @@ def test_context_injects_managed_secret_when_enabled():
     assert context.cloudfront["web"].enable_origin_verify is True
 
 
-def test_context_no_managed_secret_when_disabled():
+def test_context_no_managed_secret_without_lambda_route():
     s = settings.Settings.model_validate(
-        _settings_dict(enable=False, lambda_route=True)
+        _settings_dict(enable=False, lambda_route=False)
     )
     context = Context.from_settings(s)
-    assert context.container["main"] is not None
-    # secrets を宣言していないので origin verify 無効なら secrets context も作られない
+    # secrets を宣言しておらず lambda route も無いので secrets context は作られない
     assert context.container["main"].shared_secrets is None
     assert context.cloudfront["web"].enable_origin_verify is False
+    apigw = context.container["main"].handlers["wsgi"].apigateway
+    assert apigw is not None
+    assert apigw.origin_verify is False
+    assert context.container["main"].use_origin_verify is False
+
+
+def _origin_verify_flags(data: dict) -> tuple[dict[str, bool], bool]:
+    context = Context.from_settings(settings.Settings.model_validate(data))
+    container = context.container["main"]
+    flags = {
+        key: handler.apigateway.origin_verify
+        for key, handler in container.handlers.items()
+        if handler.apigateway is not None
+    }
+    return flags, container.use_origin_verify
+
+
+def test_context_protects_only_handlers_on_lambda_route():
+    """authorizer は、lambda route に載っていて allow_direct でない handler に付く。"""
+    data = _settings_dict(enable=False, lambda_route=True)
+    handlers = data["container"]["main"]["handlers"]
+    handlers["plain"] = {"command": "app", "apigateway": {}}
+    handlers["direct"] = {"command": "app", "apigateway": {"allow_direct": True}}
+    data["cloudfront"]["web"]["routes"].append(
+        {"type": "lambda", "handler": "main.direct", "path_pattern": "/direct/*"}
+    )
+    flags, use_origin_verify = _origin_verify_flags(data)
+    assert flags == {"wsgi": True, "plain": False, "direct": False}
+    assert use_origin_verify is True
+    context = Context.from_settings(settings.Settings.model_validate(data))
+    assert (
+        context.container["main"].origin_verify_function_name
+        == "dev-testprj-pocket-origin-verify-main"
+    )
+    assert (
+        context.container["main"].origin_verify_log_group_name
+        == "/aws/lambda/dev-testprj-pocket-origin-verify-main"
+    )
+
+
+def test_context_allow_direct_on_every_route_handler_keeps_header():
+    """handler が全部 allow_direct でも、cloudfront は secret header を付ける。"""
+    data = _settings_dict(enable=False, lambda_route=True)
+    data["container"]["main"]["handlers"]["wsgi"]["apigateway"] = {"allow_direct": True}
+    flags, use_origin_verify = _origin_verify_flags(data)
+    assert flags == {"wsgi": False}
+    assert use_origin_verify is False
+    context = Context.from_settings(settings.Settings.model_validate(data))
+    assert context.cloudfront["web"].enable_origin_verify is True
+    assert context.secrets is not None
+    assert ORIGIN_VERIFY_SECRET_KEY in context.secrets.managed
 
 
 # ---------------------------------------------------------------------------

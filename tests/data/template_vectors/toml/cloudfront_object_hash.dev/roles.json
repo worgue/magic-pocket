@@ -8,6 +8,22 @@
       "arn:aws:iam::aws:policy/AmazonRoute53FullAccess"
     ],
     "inline_policies": {
+      "dev-testprj-pocket-access-secretsmanager": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": [
+              "secretsmanager:GetSecretValue"
+            ],
+            "Resource": [
+              {
+                "Fn::Sub": "arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:dev-testprj-pocket-AbCdEf"
+              }
+            ]
+          }
+        ]
+      },
       "dev-testprj-pocket-access-cloudformation": {
         "Version": "2012-10-17",
         "Statement": [
@@ -40,6 +56,20 @@
       ]
     },
     "resolved_inline_policies": {
+      "dev-testprj-pocket-access-secretsmanager": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": [
+              "secretsmanager:GetSecretValue"
+            ],
+            "Resource": [
+              "arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:dev-testprj-pocket-AbCdEf"
+            ]
+          }
+        ]
+      },
       "dev-testprj-pocket-access-cloudformation": {
         "Version": "2012-10-17",
         "Statement": [

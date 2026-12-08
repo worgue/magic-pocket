@@ -75,6 +75,7 @@
         "handlers": {
           "wsgi": {
             "apigateway": {
+              "allow_direct": false,
               "create_records": true,
               "domain": null,
               "hosted_zone_id_override": null
@@ -233,6 +234,7 @@
         "handlers": {
           "wsgi": {
             "apigateway": {
+              "allow_direct": false,
               "create_records": true,
               "domain": null,
               "hosted_zone_id_override": null

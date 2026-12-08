@@ -115,6 +115,26 @@
           {
             "build": null,
             "delete_stale": null,
+            "handler": "app.direct",
+            "is_default": false,
+            "is_spa": false,
+            "login_path": "/api/auth/login",
+            "map": null,
+            "origin_path": null,
+            "path_pattern": "/direct/*",
+            "ref": "",
+            "require_token": false,
+            "signed": false,
+            "sources": [],
+            "spa_fallback_html": "index.html",
+            "type": "lambda",
+            "upload_dir": null,
+            "versioned_max_age": 31536000,
+            "versioning": null
+          },
+          {
+            "build": null,
+            "delete_stale": null,
             "handler": null,
             "is_default": false,
             "is_spa": false,
@@ -264,8 +284,37 @@
         "ecr_name": null,
         "envs": {},
         "handlers": {
+          "direct": {
+            "apigateway": {
+              "allow_direct": true,
+              "create_records": true,
+              "domain": null,
+              "hosted_zone_id_override": null
+            },
+            "command": "pocket.django.lambda_handlers.wsgi_handler",
+            "envs": {},
+            "memory_size": 512,
+            "reserved_concurrency": null,
+            "sqs": null,
+            "timeout": 30
+          },
+          "plain": {
+            "apigateway": {
+              "allow_direct": false,
+              "create_records": true,
+              "domain": null,
+              "hosted_zone_id_override": null
+            },
+            "command": "pocket.django.lambda_handlers.wsgi_handler",
+            "envs": {},
+            "memory_size": 512,
+            "reserved_concurrency": null,
+            "sqs": null,
+            "timeout": 30
+          },
           "wsgi": {
             "apigateway": {
+              "allow_direct": false,
               "create_records": true,
               "domain": null,
               "hosted_zone_id_override": null
@@ -310,6 +359,41 @@
           "store": "sm",
           "user": {}
         },
+        "vpc": null
+      },
+      "other": {
+        "build": {
+          "backend": "codebuild",
+          "compute_type": "BUILD_GENERAL1_MEDIUM",
+          "depot_project_id": null
+        },
+        "django": null,
+        "dockerfile_path": "Dockerfile",
+        "ecr_name": null,
+        "envs": {},
+        "handlers": {
+          "api": {
+            "apigateway": {
+              "allow_direct": false,
+              "create_records": true,
+              "domain": null,
+              "hosted_zone_id_override": null
+            },
+            "command": "pocket.django.lambda_handlers.wsgi_handler",
+            "envs": {},
+            "memory_size": 512,
+            "reserved_concurrency": null,
+            "sqs": null,
+            "timeout": 30
+          }
+        },
+        "iam": {
+          "inline_policies": {},
+          "managed_policy_arns": []
+        },
+        "permissions_boundary": null,
+        "platform": "linux/amd64",
+        "secrets": null,
         "vpc": null
       }
     },
@@ -490,6 +574,26 @@
           {
             "build": null,
             "delete_stale": null,
+            "handler": "app.direct",
+            "is_default": false,
+            "is_spa": false,
+            "login_path": "/api/auth/login",
+            "map": null,
+            "origin_path": null,
+            "path_pattern": "/direct/*",
+            "ref": "",
+            "require_token": false,
+            "signed": false,
+            "sources": [],
+            "spa_fallback_html": "index.html",
+            "type": "lambda",
+            "upload_dir": null,
+            "versioned_max_age": 31536000,
+            "versioning": null
+          },
+          {
+            "build": null,
+            "delete_stale": null,
             "handler": null,
             "is_default": false,
             "is_spa": false,
@@ -639,8 +743,37 @@
         "ecr_name": null,
         "envs": {},
         "handlers": {
+          "direct": {
+            "apigateway": {
+              "allow_direct": true,
+              "create_records": true,
+              "domain": null,
+              "hosted_zone_id_override": null
+            },
+            "command": "pocket.django.lambda_handlers.wsgi_handler",
+            "envs": {},
+            "memory_size": 512,
+            "reserved_concurrency": null,
+            "sqs": null,
+            "timeout": 30
+          },
+          "plain": {
+            "apigateway": {
+              "allow_direct": false,
+              "create_records": true,
+              "domain": null,
+              "hosted_zone_id_override": null
+            },
+            "command": "pocket.django.lambda_handlers.wsgi_handler",
+            "envs": {},
+            "memory_size": 512,
+            "reserved_concurrency": null,
+            "sqs": null,
+            "timeout": 30
+          },
           "wsgi": {
             "apigateway": {
+              "allow_direct": false,
               "create_records": true,
               "domain": null,
               "hosted_zone_id_override": null
@@ -685,6 +818,41 @@
           "store": "sm",
           "user": {}
         },
+        "vpc": null
+      },
+      "other": {
+        "build": {
+          "backend": "codebuild",
+          "compute_type": "BUILD_GENERAL1_MEDIUM",
+          "depot_project_id": null
+        },
+        "django": null,
+        "dockerfile_path": "Dockerfile",
+        "ecr_name": null,
+        "envs": {},
+        "handlers": {
+          "api": {
+            "apigateway": {
+              "allow_direct": false,
+              "create_records": true,
+              "domain": null,
+              "hosted_zone_id_override": null
+            },
+            "command": "pocket.django.lambda_handlers.wsgi_handler",
+            "envs": {},
+            "memory_size": 512,
+            "reserved_concurrency": null,
+            "sqs": null,
+            "timeout": 30
+          }
+        },
+        "iam": {
+          "inline_policies": {},
+          "managed_policy_arns": []
+        },
+        "permissions_boundary": null,
+        "platform": "linux/amd64",
+        "secrets": null,
         "vpc": null
       }
     },

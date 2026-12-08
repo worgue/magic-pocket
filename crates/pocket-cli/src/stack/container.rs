@@ -37,6 +37,9 @@ pub struct ContainerInputs {
     pub dsql_identifier: Option<String>,
     /// 外部 VPC (manage = false) の VPC stack の output。zone の数を数える
     pub vpc_output: Option<StackOutputs>,
+    /// origin verify の secret の sha256 (hex)。authorizer を付ける handler が無い
+    /// container では使わない
+    pub origin_verify_sha256: String,
 }
 
 /// container stack。`rds` / `dsql` / `scheduler` は Context の該当部分
@@ -84,6 +87,10 @@ pub fn container_stack(
     extra.insert("dsql_endpoint".into(), json!(dsql_endpoint));
     extra.insert("dsql_region".into(), json!(dsql.map(|d| &d.region)));
     extra.insert("scheduler".into(), json!(scheduler.map(dump)));
+    extra.insert(
+        "origin_verify_sha256".into(),
+        json!(inputs.origin_verify_sha256),
+    );
     extra.insert(
         "lambda_role".into(),
         lambda_role(ctx, rds, dsql).template_input("LambdaRole"),

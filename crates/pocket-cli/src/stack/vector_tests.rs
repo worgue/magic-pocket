@@ -26,6 +26,7 @@ use super::testing::{
     context, pretty, read_json, read_text, repo_root, update_vectors, vector_dirs, write_text,
 };
 use super::{inbound, vpc, StackOutputs, StackTemplate};
+use crate::deploy::template_secrets::{self, ORIGIN_VERIFY_SECRET_KEY};
 
 fn string_map(value: &Json) -> BTreeMap<String, String> {
     value
@@ -41,6 +42,20 @@ fn string_map(value: &Json) -> BTreeMap<String, String> {
 fn stack_output(external: &Json, name: &str) -> Option<StackOutputs> {
     let output = &external["stack_outputs"][name];
     output.is_object().then(|| string_map(output))
+}
+
+/// container の authorizer に渡す sha256。secret は project に 1 つで、vector は
+/// cloudfront の名前ごとに同じ値を持つので、最初の 1 つから計算する
+fn origin_verify_sha256(secrets: &Json) -> String {
+    let secret = secrets["origin_verify_secret"]
+        .as_object()
+        .and_then(|map| map.values().next())
+        .and_then(Json::as_str);
+    let stored = match secret {
+        Some(secret) => serde_json::json!({ORIGIN_VERIFY_SECRET_KEY: secret}),
+        None => serde_json::json!({}),
+    };
+    template_secrets::origin_verify_sha256(stored.as_object().expect("object")).unwrap_or_default()
 }
 
 fn opt_string(value: &Json) -> Option<String> {
@@ -134,6 +149,7 @@ fn build_stacks(ctx: &Context, external: &Json) -> Stacks {
                 .vpc
                 .as_ref()
                 .and_then(|v| stack_output(external, &vpc::stack_name(v))),
+            origin_verify_sha256: origin_verify_sha256(secrets),
         };
         let stack = container::container_stack(
             c,

@@ -11,6 +11,9 @@ pub struct ApiGatewayContext {
     pub domain: Option<String>,
     pub create_records: bool,
     pub hosted_zone_id_override: Option<String>,
+    /// この API に origin verify の Lambda authorizer を付けるか
+    /// (どれかの cloudfront の lambda route に載っていて、allow_direct でない)
+    pub origin_verify: bool,
     // computed
     pub disable_execute_api_endpoint: bool,
     pub hosted_zone_id: Option<String>,
@@ -120,7 +123,12 @@ pub struct ContainerContext {
     pub external_role_prefix: String,
     pub efs_local_mount_path: String,
     pub build: BuildContext,
+    /// origin verify の Lambda authorizer (container ごとに 1 つ)。作るのは
+    /// `use_origin_verify` のときだけ
+    pub origin_verify_function_name: String,
+    pub origin_verify_log_group_name: String,
     // computed ([`Self::refresh_computed`] で確定する)
+    pub use_origin_verify: bool,
     pub lambda_architecture: String,
     pub allowed_sm_resources: Vec<String>,
     pub allowed_ssm_resources: Vec<String>,
@@ -139,6 +147,10 @@ impl ContainerContext {
 
     /// computed field を今の field から計算し直す (inbound の接続後に呼ぶ)
     pub(crate) fn refresh_computed(&mut self) {
+        self.use_origin_verify = self
+            .handlers
+            .values()
+            .any(|h| h.apigateway.as_ref().is_some_and(|a| a.origin_verify));
         self.lambda_architecture = match self.platform {
             Platform::LinuxArm64 => "arm64",
             Platform::LinuxAmd64 => "x86_64",

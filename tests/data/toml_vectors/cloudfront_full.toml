@@ -18,6 +18,24 @@ BASIC_AUTH = { type = "basic_auth_credential", options = { username = "admin" } 
 command = "pocket.django.lambda_handlers.wsgi_handler"
 apigateway = {}
 
+# lambda route に載せるが、execute-api の直接の経路も開ける handler
+[container.app.handlers.direct]
+command = "pocket.django.lambda_handlers.wsgi_handler"
+apigateway = { allow_direct = true }
+
+# lambda route に載せない handler (origin verify の対象にならない)
+[container.app.handlers.plain]
+command = "pocket.django.lambda_handlers.wsgi_handler"
+apigateway = {}
+
+# lambda route に載る handler が 1 つも無い container (authorizer を作らない)
+[container.other]
+dockerfile_path = "Dockerfile"
+
+[container.other.handlers.api]
+command = "pocket.django.lambda_handlers.wsgi_handler"
+apigateway = {}
+
 [cloudfront.web]
 domain = "www.example.com"
 hosted_zone_id_override = "Z1"
@@ -42,6 +60,11 @@ delete_stale = false
 type = "lambda"
 path_pattern = "/api/*"
 handler = "app.wsgi"
+
+[[cloudfront.web.routes]]
+type = "lambda"
+path_pattern = "/direct/*"
+handler = "app.direct"
 
 [[cloudfront.web.routes]]
 path_pattern = "/assets/*"

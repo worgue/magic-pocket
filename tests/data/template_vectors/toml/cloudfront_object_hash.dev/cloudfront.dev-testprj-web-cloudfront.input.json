@@ -15,7 +15,7 @@
   "host_redirect_function_code": "",
   "basic_auth_function_code": "",
   "has_token_kvs": false,
-  "origin_verify_secret": "",
+  "origin_verify_secret": "vector-pocket_origin_verify_secret",
   "name": "web",
   "region": "ap-northeast-1",
   "s3_region": "ap-northeast-1",
@@ -115,7 +115,7 @@
   "managed_assets": null,
   "deploy_hash": "",
   "waf": null,
-  "enable_origin_verify": false,
+  "enable_origin_verify": true,
   "yaml_key": "DevTestprjWeb",
   "bucket_policy_prefix": "/static",
   "default_route": {

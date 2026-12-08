@@ -5,7 +5,7 @@
 //! (token_secret / basic 認証) は template に入れないので、どちらも stack の完了後に書く。
 //! AWS の呼び出しは [`Stacks`] / [`CloudFrontAws`] / [`SecretStore`] の裏に置く。
 
-use anyhow::{anyhow, Context as _, Result};
+use anyhow::{anyhow, bail, Context as _, Result};
 use magic_pocket_settings::context::{CloudFrontContext, Context};
 use magic_pocket_settings::pyjson;
 use serde_json::{json, Value as Json};
@@ -172,6 +172,9 @@ struct Prepared {
     stack: StackTemplate,
     /// (KVS の key, 値)。値があるものだけ
     kvs: Vec<(&'static str, String)>,
+    /// lambda route があるのに origin verify の secret が store に無い
+    /// (template は secret header なしで描いてある)
+    origin_verify_secret_missing: bool,
 }
 
 impl<K: Stacks, A: CloudFrontAws, S: SecretStore> CloudFrontDeploy<'_, K, A, S> {
@@ -206,6 +209,8 @@ impl<K: Stacks, A: CloudFrontAws, S: SecretStore> CloudFrontDeploy<'_, K, A, S> 
             }
             _ => String::new(),
         };
+        let origin_verify_secret_missing =
+            cf.enable_origin_verify && origin_verify_secret.is_empty();
         let acm_output = match cf.domain.as_deref().filter(|domain| !domain.is_empty()) {
             Some(_) => {
                 self.outputs(EDGE_REGION, &cf_stack::acm_stack_name(cf))
@@ -228,6 +233,7 @@ impl<K: Stacks, A: CloudFrontAws, S: SecretStore> CloudFrontDeploy<'_, K, A, S> 
         Ok(Prepared {
             stack: cf_stack::cloudfront_stack(cf, &inputs)?,
             kvs,
+            origin_verify_secret_missing,
         })
     }
 
@@ -252,6 +258,15 @@ impl<K: Stacks, A: CloudFrontAws, S: SecretStore> CloudFrontDeploy<'_, K, A, S> 
     pub async fn update(&self, ctx: &Context, name: &str, sink: &mut dyn Sink) -> Result<()> {
         let cf = find_cloudfront(ctx, name)?;
         let prepared = self.prepare(ctx, cf, sink).await?;
+        // secret header を付けない cloudfront と、認可つきの API の組を作らない
+        if prepared.origin_verify_secret_missing {
+            bail!(
+                "origin verify の secret '{}' が managed secrets に見つかりません。\
+                 cloudfront '{name}' の lambda route の origin に secret header を\
+                 付けられないので、deploy を止めます。",
+                template_secrets::ORIGIN_VERIFY_SECRET_KEY
+            );
+        }
         let stack = &prepared.stack;
         let description = self.stacks.describe(&stack.region, &stack.name).await?;
         if cfn_status(description.as_ref())? == ResourceStatus::NoExist {
@@ -920,6 +935,41 @@ mod tests {
         assert!(template_synced(Some(&description), &want).expect("synced"));
     }
 
+    /// lambda route があるのに origin verify の secret が store に無ければ、何も書かずに
+    /// 止まる (secret header なしの cloudfront と、認可つきの API の組を作らない)
+    #[test]
+    fn test_update_stops_without_origin_verify_secret() {
+        let world = World::new();
+        let shared = world.ctx.secrets.as_ref().expect("shared");
+        world.store.managed.borrow_mut().remove(&shared.pocket_key);
+        let mut sink = Recorded::default();
+        let error = run(world.deploy().update(&world.ctx, "web", &mut sink)).expect_err("失敗");
+        assert!(
+            error.to_string().contains("POCKET_ORIGIN_VERIFY_SECRET"),
+            "{error}"
+        );
+        assert!(world.stacks.writes().is_empty());
+        assert!(world.aws.calls().is_empty());
+        // lambda route の無い cloudfront は secret が無くても書ける
+        let admin = find_cloudfront(&world.ctx, "admin").expect("admin");
+        let waf = cf_stack::waf_stack_name(admin);
+        let outputs = edge_outputs(&waf).expect("output");
+        let pairs: Vec<(&str, &str)> = outputs
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect();
+        world.stacks.put(
+            &waf,
+            FakeStacks::description("CREATE_COMPLETE", "x", &pairs),
+        );
+        world.stacks.outputs.borrow_mut().insert(
+            cf_stack::cloudfront_stack_name(admin),
+            vec![("DistributionId".to_string(), DISTRIBUTION.to_string())],
+        );
+        run(world.deploy().update(&world.ctx, "admin", &mut sink)).expect("admin");
+        assert_eq!(world.stacks.writes().len(), 1);
+    }
+
     #[test]
     fn test_update_skips_stack_write_when_synced_and_keeps_policy() {
         let world = World::new();
@@ -1015,9 +1065,10 @@ mod tests {
 
     #[test]
     fn test_kvs_is_skipped_without_values_or_outputs() {
-        // 値が無い (store に secret が無い) なら KVS の API を呼ばない
-        let mut world = World::new();
-        world.store = FakeStore::default();
+        // 値が無い (store に token_secret / basic 認証の secret が無い) なら KVS の API を呼ばない
+        let world = World::new();
+        let view = template_secrets::managed_secret_view(&world.ctx, "TOKEN_SECRET").expect("view");
+        world.store.managed.borrow_mut().remove(&view.pocket_key);
         let mut sink = Recorded::default();
         run(world.deploy().update(&world.ctx, "web", &mut sink)).expect("update");
         assert!(!world.aws.calls().iter().any(|c| c.starts_with("kvs_")));
@@ -1040,9 +1091,13 @@ mod tests {
     #[test]
     fn test_kvs_writes_only_configured_values_and_stops_on_failure() {
         // token_secret だけ値がある
-        let mut world = World::new();
+        let world = World::new();
         let view = template_secrets::managed_secret_view(&world.ctx, "TOKEN_SECRET").expect("view");
-        world.store = FakeStore::default().with(&view.pocket_key, json!({"TOKEN_SECRET": "tok"}));
+        let only_token = json!({"TOKEN_SECRET": "tok"});
+        world.store.managed.borrow_mut().insert(
+            view.pocket_key.clone(),
+            only_token.as_object().expect("object").clone(),
+        );
         let mut sink = Recorded::default();
         run(world.deploy().update(&world.ctx, "web", &mut sink)).expect("update");
         let puts: Vec<String> = world

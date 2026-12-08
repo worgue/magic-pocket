@@ -110,6 +110,45 @@ Resources:
       # {% endif %}
   # {% endfor %}
 
+  # {% if use_origin_verify %}
+  # origin verify: lambda route に載せた handler の API は、CloudFront が付ける
+  # secret header (X-Pocket-Origin-Verify) を持つ request だけを通す。
+  # 関数が持つのは secret の sha256 だけ (secret そのものは template に入れない)
+  OriginVerifyAuthorizerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: "{{ origin_verify_log_group_name }}"
+      RetentionInDays: 365
+
+  OriginVerifyAuthorizerFunction:
+    Type: AWS::Lambda::Function
+    DependsOn:
+      - OriginVerifyAuthorizerLogGroup
+    Properties:
+      FunctionName: "{{ origin_verify_function_name }}"
+      Runtime: python3.13
+      Handler: index.handler
+      MemorySize: 128
+      Timeout: 5
+      Role: {{ lambda_role.arn | tojson }}
+      Environment:
+        Variables:
+          "ORIGIN_VERIFY_SHA256": "{{ origin_verify_sha256 }}"
+      Code:
+        ZipFile: |
+          import hashlib
+          import hmac
+          import os
+
+          EXPECTED = os.environ["ORIGIN_VERIFY_SHA256"]
+
+
+          def handler(event, context):
+              value = (event.get("headers") or {}).get("x-pocket-origin-verify", "")
+              digest = hashlib.sha256(value.encode()).hexdigest()
+              return {"isAuthorized": hmac.compare_digest(digest, EXPECTED)}
+
+  # {% endif %}
   # {% for handler in handlers.values() %}
   # {% if handler.apigateway %}
   "{{ handler.key|capitalize }}ApigatewayCloudWatchLogsGroup":
@@ -129,9 +168,21 @@ Resources:
 
   "{{ handler.key|capitalize }}ApiGatewayManagedOverrides":
     Type: AWS::ApiGatewayV2::ApiGatewayManagedOverrides
+    # {% if handler.apigateway.origin_verify %}
+    DependsOn:
+      - "{{ handler.key|capitalize }}OriginVerifyPermission"
+    # {% endif %}
     Properties:
       ApiId:
         Ref: "{{ handler.key|capitalize }}Api"
+      # {% if handler.apigateway.origin_verify %}
+      # quick create が作る $default route。ANY /{proxy+} と両方に認可を付ける
+      # (片方だけだと、もう片方から素通りする)
+      Route:
+        AuthorizationType: CUSTOM
+        AuthorizerId:
+          Ref: "{{ handler.key|capitalize }}OriginVerifyAuthorizer"
+      # {% endif %}
       Stage:
         AutoDeploy: true
         AccessLogSettings:
@@ -157,10 +208,18 @@ Resources:
     Type: AWS::ApiGatewayV2::Route
     DependsOn:
       - "{{ handler.key|capitalize }}Integration"
+      # {% if handler.apigateway.origin_verify %}
+      - "{{ handler.key|capitalize }}OriginVerifyPermission"
+      # {% endif %}
     Properties:
       ApiId:
         Ref: "{{ handler.key|capitalize }}Api"
       RouteKey: "ANY /{proxy+}"
+      # {% if handler.apigateway.origin_verify %}
+      AuthorizationType: CUSTOM
+      AuthorizerId:
+        Ref: "{{ handler.key|capitalize }}OriginVerifyAuthorizer"
+      # {% endif %}
       Target:
         Fn::Join:
           - /
@@ -204,6 +263,53 @@ Resources:
             - ":"
             - Ref: "{{ handler.key|capitalize }}Api"
             - "/*/*"
+  # {% if handler.apigateway.origin_verify %}
+
+  "{{ handler.key|capitalize }}OriginVerifyAuthorizer":
+    Type: AWS::ApiGatewayV2::Authorizer
+    Properties:
+      ApiId:
+        Ref: "{{ handler.key|capitalize }}Api"
+      Name: origin-verify
+      AuthorizerType: REQUEST
+      AuthorizerPayloadFormatVersion: "2.0"
+      EnableSimpleResponses: true
+      # header が無い request は、authorizer を呼ばずに 401 になる
+      IdentitySource:
+        - "$request.header.X-Pocket-Origin-Verify"
+      AuthorizerResultTtlInSeconds: 3600
+      AuthorizerUri:
+        Fn::Join:
+          - ""
+          - - "arn:"
+            - Ref: "AWS::Partition"
+            - ":apigateway:"
+            - Ref: "AWS::Region"
+            - ":lambda:path/2015-03-31/functions/"
+            - Fn::GetAtt: OriginVerifyAuthorizerFunction.Arn
+            - /invocations
+
+  "{{ handler.key|capitalize }}OriginVerifyPermission":
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName:
+        Ref: OriginVerifyAuthorizerFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn:
+        Fn::Join:
+          - ""
+          - - "arn:"
+            - Ref: "AWS::Partition"
+            - ":execute-api:"
+            - Ref: "AWS::Region"
+            - ":"
+            - Ref: "AWS::AccountId"
+            - ":"
+            - Ref: "{{ handler.key|capitalize }}Api"
+            - "/authorizers/"
+            - Ref: "{{ handler.key|capitalize }}OriginVerifyAuthorizer"
+  # {% endif %}
   # {% endif %}
 
   # {% if handler.apigateway.domain %}

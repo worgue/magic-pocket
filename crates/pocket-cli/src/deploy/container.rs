@@ -11,6 +11,7 @@ use serde_json::Value as Json;
 use super::lambda::{self, LambdaApi, WaitUpdate};
 use super::mediator::{Mediator, SecretsReady};
 use super::secret_store::SecretStore;
+use super::template_secrets;
 use crate::stack::ops::{
     cfn_status, template_synced, wait_status, ResourceStatus, StackApi, StackDescription,
     StackResource, WaitOptions,
@@ -36,6 +37,7 @@ pub trait ContainerAws {
         &self,
         ctx: &Context,
         c: &ContainerContext,
+        sink: &mut dyn Sink,
     ) -> Result<StackTemplate>;
     /// ECR repository の URI。無ければ `None`
     async fn repository_uri(&self, c: &ContainerContext) -> Result<Option<String>>;
@@ -142,8 +144,9 @@ impl<A: ContainerAws, L: LambdaApi, S: SecretStore> ContainerDeploy<'_, A, L, S>
             .ensure_pocket_managed_secrets(sink, reload)
             .await?;
         let c = find(&ctx, container)?;
+        self.require_origin_verify_secret(&ctx, c).await?;
         sink.print("Creating cloudformation stack for container ...");
-        let stack = self.aws.container_template(&ctx, c).await?;
+        let stack = self.aws.container_template(&ctx, c, sink).await?;
         self.show_acm_manual_request(c, &stack, sink).await?;
         self.aws.create_stack(&stack).await?;
         self.wait_stack(&stack).await
@@ -163,7 +166,8 @@ impl<A: ContainerAws, L: LambdaApi, S: SecretStore> ContainerDeploy<'_, A, L, S>
             .ensure_pocket_managed_secrets(sink, reload)
             .await?;
         let c = find(&ctx, container)?;
-        let stack = self.aws.container_template(&ctx, c).await?;
+        self.require_origin_verify_secret(&ctx, c).await?;
+        let stack = self.aws.container_template(&ctx, c, sink).await?;
         self.show_acm_manual_request(c, &stack, sink).await?;
         let mut image_uri = None;
         for (key, handler) in c.handlers.iter() {
@@ -191,6 +195,31 @@ impl<A: ContainerAws, L: LambdaApi, S: SecretStore> ContainerDeploy<'_, A, L, S>
             self.wait_stack(&stack).await?;
         }
         lambda::sync_deploy_hash(self.lambda, sink, c, self.waits.lambda).await
+    }
+
+    /// authorizer を付ける handler があるのに origin verify の secret が store に無ければ
+    /// 止める (どの request も通さない authorizer を deploy しない)
+    async fn require_origin_verify_secret(
+        &self,
+        ctx: &Context,
+        c: &ContainerContext,
+    ) -> Result<()> {
+        if !c.use_origin_verify {
+            return Ok(());
+        }
+        let secrets = match ctx.secrets.as_ref() {
+            Some(view) => self.store.read(view).await?,
+            None => Default::default(),
+        };
+        if template_secrets::origin_verify_sha256(&secrets).is_none() {
+            bail!(
+                "origin verify の secret '{}' が managed secrets に見つかりません。\
+                 container '{}' の API に認可を付けられないので、deploy を止めます。",
+                template_secrets::ORIGIN_VERIFY_SECRET_KEY,
+                c.name
+            );
+        }
+        Ok(())
     }
 
     fn mediator<'m>(&'m self, ctx: &'m Context) -> Mediator<'m, S> {
@@ -344,10 +373,11 @@ impl ContainerAws for AwsContainer<'_> {
         &self,
         ctx: &Context,
         c: &ContainerContext,
+        sink: &mut dyn Sink,
     ) -> Result<StackTemplate> {
         // 待機や secret の用意の後に呼ばれるので、毎回 AWS から引き直す
         crate::status::aws::AwsEvaluator::new(ctx, self.build.sdk.clone())
-            .container_template(c)
+            .container_template(c, sink)
             .await
     }
 
@@ -391,6 +421,9 @@ mod tests {
         /// 在る function の名前
         functions: BTreeSet<String>,
         env: RefCell<BTreeMap<String, BTreeMap<String, String>>>,
+        /// true なら、書いた managed secret を覚えて読み戻せる (pocket_key → 値)
+        keep_secrets: bool,
+        secrets: RefCell<BTreeMap<String, ManagedSecrets>>,
     }
 
     impl Fake {
@@ -469,6 +502,7 @@ mod tests {
             &self,
             _ctx: &Context,
             c: &ContainerContext,
+            _sink: &mut dyn Sink,
         ) -> Result<StackTemplate> {
             self.call("container_template".to_string());
             Ok(self.template(c))
@@ -523,12 +557,18 @@ mod tests {
     }
 
     impl SecretStore for Fake {
-        async fn read(&self, _view: &SecretsContext) -> Result<ManagedSecrets> {
-            Ok(ManagedSecrets::new())
+        async fn read(&self, view: &SecretsContext) -> Result<ManagedSecrets> {
+            let stored = self.secrets.borrow().get(&view.pocket_key).cloned();
+            Ok(stored.unwrap_or_default())
         }
 
-        async fn update(&self, view: &SecretsContext, _secrets: &ManagedSecrets) -> Result<()> {
+        async fn update(&self, view: &SecretsContext, secrets: &ManagedSecrets) -> Result<()> {
             self.call(format!("update_secrets {}", view.pocket_key));
+            if self.keep_secrets {
+                self.secrets
+                    .borrow_mut()
+                    .insert(view.pocket_key.clone(), secrets.clone());
+            }
             Ok(())
         }
 
@@ -614,6 +654,17 @@ command = "a.c"
         )
     }
 
+    /// main.wsgi を cloudfront の lambda route に載せる (origin verify の対象にする)
+    const LAMBDA_ROUTE: &str = r#"
+[s3]
+
+[cloudfront.web]
+routes = [{ is_default = true, type = "lambda", handler = "main.wsgi" }]
+
+[container.main.handlers.wsgi.apigateway]
+"#;
+    const SHARED_SECRETS: &str = "prod-testprj-pocket";
+
     const EXTERNAL_VPC: &str = "[vpc]\nref = \"shared\"\nmanage = false\n";
     const MANAGED_VPC: &str = "[vpc]\nref = \"own\"\nzone_suffixes = [\"a\"]\n";
     const STACK: &str = "prod-testprj-container-main";
@@ -694,6 +745,65 @@ command = "a.c"
                 "Creating cloudformation stack for container ..."
             ]
         );
+    }
+
+    /// authorizer を付ける handler があるのに origin verify の secret が store に無ければ、
+    /// stack を書く前に止まる (どの request も通さない authorizer を deploy しない)
+    #[tokio::test]
+    async fn test_create_and_update_stop_without_origin_verify_secret() {
+        let ctx = context_from_toml(&toml(LAMBDA_ROUTE), "prod");
+        assert!(main(&ctx).use_origin_verify);
+        // 書いた secret を覚えない store = 用意の後も secret が読めない
+        let fake = Fake::default();
+        let error = deploy(&fake)
+            .create(&ctx, "main", &mut Recorder::default(), || Ok(ctx.clone()))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("POCKET_ORIGIN_VERIFY_SECRET"),
+            "{error}"
+        );
+        let fake_update = Fake::default().with_stack(STACK, "UPDATE_COMPLETE", &[]);
+        let error = deploy(&fake_update)
+            .update(&ctx, "main", &mut Recorder::default(), || Ok(ctx.clone()))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("POCKET_ORIGIN_VERIFY_SECRET"),
+            "{error}"
+        );
+        for calls in [fake.calls.borrow(), fake_update.calls.borrow()] {
+            assert!(
+                calls.iter().all(|call| call.starts_with("update_secrets ")),
+                "template の描画・stack・Lambda に触れている: {calls:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_create_proceeds_with_origin_verify_secret() {
+        let ctx = context_from_toml(&toml(LAMBDA_ROUTE), "prod");
+        let fake = Fake {
+            keep_secrets: true,
+            ..Default::default()
+        };
+        deploy(&fake)
+            .create(&ctx, "main", &mut Recorder::default(), || Ok(ctx.clone()))
+            .await
+            .unwrap();
+        assert_eq!(
+            *fake.calls.borrow(),
+            vec![
+                format!("update_secrets {SHARED_SECRETS}"),
+                format!("update_secrets {SECRETS}"),
+                "container_template".to_string(),
+                format!("create_stack {STACK}"),
+            ]
+        );
+        let stored = fake.secrets.borrow();
+        assert!(stored[SHARED_SECRETS]
+            .get(template_secrets::ORIGIN_VERIFY_SECRET_KEY)
+            .is_some_and(Json::is_string));
     }
 
     #[tokio::test]

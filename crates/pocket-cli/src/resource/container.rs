@@ -31,7 +31,8 @@ pub async fn run(cli: &CliEnv, command: ContainerCommand, sink: &mut dyn Sink) -
             let (context, sdk) = load(cli, &target.stage.stage).await?;
             let c = container(cli, &context, &target)?;
             let mut evaluator = super::evaluator(&context, &sdk);
-            sink.print(&evaluator.container_template(c).await?.body);
+            let template = evaluator.container_template(c, sink).await?;
+            sink.print(&template.body);
             Ok(())
         }
         ContainerCommand::Status(target) => {
@@ -50,7 +51,7 @@ pub async fn run(cli: &CliEnv, command: ContainerCommand, sink: &mut dyn Sink) -
                     let description = evaluator.describe(&c.region, &stack_name(c)).await?;
                     let mut stack = cfn_status(description.as_ref())?;
                     if stack == ResourceStatus::Completed {
-                        let template = evaluator.container_template(c).await?;
+                        let template = evaluator.container_template(c, sink).await?;
                         stack = stack_status(description.as_ref(), &template)?;
                     }
                     sink.warning(&format!("Container stack status: {stack}"));

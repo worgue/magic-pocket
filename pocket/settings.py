@@ -428,6 +428,11 @@ class ApiGateway(BaseModel):
     domain: str | None = None
     create_records: bool = True
     hosted_zone_id_override: str | None = None
+    # CloudFront の lambda route に載せた handler の API は、既定で CloudFront 経由の
+    # request だけを受ける (pocket が Lambda authorizer を付ける)。execute-api の URL を
+    # 直接使う handler だけ true にする。lambda route に載っていない handler では
+    # 何も変わらない。
+    allow_direct: bool = False
 
 
 _LAMBDA_SCHEDULER = "pocket.lambda_scheduler"
@@ -1503,13 +1508,11 @@ class CloudFront(BaseModel):
     basic_auth: str | None = None
     managed_assets: str | None = None
     waf: CloudFrontWaf | None = None
-    # CloudFront → origin に詐称耐性のある client IP / origin 直叩き防止の secret
-    # header を一括で有効化する。secret は magic-pocket が自動生成・管理し
-    # (managed secret `POCKET_ORIGIN_VERIFY_SECRET`)、CloudFront の origin custom
-    # header と Lambda runtime env の両方に同値を供給する。検証 + REMOTE_ADDR 正規化
-    # は同梱の `pocket.django.origin_verify.OriginVerifyMiddleware` が行う。
-    # (`CloudFront-Viewer-Address` 相当の client IP 転送自体は flag に関係なく
-    #  lambda route の CloudFront Function で常時有効。)
+    # 廃止予定 (書かなくてよい)。true / false のどちらでも挙動は変わらない。
+    # lambda route を持つ cloudfront は、常に origin へ secret header
+    # (managed secret `POCKET_ORIGIN_VERIFY_SECRET`) を付け、handler の API は
+    # Lambda authorizer でその header を検証する (直接の経路を開けるのは handler の
+    # `apigateway = { allow_direct = true }`)。
     enable_origin_verify: bool = False
 
     @model_validator(mode="after")

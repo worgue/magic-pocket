@@ -272,6 +272,10 @@ pub struct ApiGateway {
     pub create_records: bool,
     #[serde(default)]
     pub hosted_zone_id_override: Option<String>,
+    /// lambda route に載せた handler で、execute-api の直接の経路も開ける
+    /// (既定は CloudFront 経由だけ)
+    #[serde(default)]
+    pub allow_direct: bool,
 }
 
 /// 通知宣言の共通形 (`Sqs.dead_letter_alert` / `Inbound.delivery_alert`)

@@ -30,7 +30,9 @@
     "inbound_domain_hosted_zone_ids": {},
     "rds": null,
     "secrets": {
-      "origin_verify_secret": {},
+      "origin_verify_secret": {
+        "web": "vector-pocket_origin_verify_secret"
+      },
       "signing_public_key_pem": {},
       "waf_allow_secret_values": {}
     },
@@ -63,7 +65,7 @@
       "name": "sandbox-pocket-example-neon-container-main",
       "region": "ap-southeast-1",
       "tags": [],
-      "template_hash": "c23b9a62556e40b8"
+      "template_hash": "29fb9b146998eb56"
     },
     {
       "capabilities": [],
@@ -74,7 +76,7 @@
       "name": "sandbox-pocket-example-neon-web-cloudfront",
       "region": "ap-southeast-1",
       "tags": [],
-      "template_hash": "2f9b3ba79eeb9bbb"
+      "template_hash": "3bcd8b36430f9e75"
     }
   ],
   "stage": "sandbox"

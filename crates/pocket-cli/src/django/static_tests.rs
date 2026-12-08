@@ -14,6 +14,7 @@ use clap::Parser;
 use super::*;
 use crate::status::sink::Recorded;
 use crate::testing::s3::FakeS3;
+use crate::testing::secrets::FakeSecrets;
 use crate::testing::{cli_env, Project, REGION};
 
 const BUCKET: &str = "dev-djstatic-pocket";
@@ -368,7 +369,10 @@ async fn test_deploystatic_refuses_object_hash() {
     let toml = include_str!("../../../../tests/data/toml/cloudfront_object_hash_no_domain.toml");
     let prj = Project::new(toml);
     let s3 = FakeS3::new();
-    let cli = prj.cli(s3.sdk());
+    // lambda route があるので、context の読み込みが shared store の ARN を引く
+    let secrets = FakeSecrets::new();
+    let secret_rules = secrets.rules();
+    let cli = prj.cli(s3.sdk_with(&secret_rules.iter().collect::<Vec<_>>()));
     let args = Args::try_parse_from(["django", "deploystatic", "--stage", "dev"]).unwrap();
     let error = run(&cli, args.command, &mut Recorded::default())
         .await

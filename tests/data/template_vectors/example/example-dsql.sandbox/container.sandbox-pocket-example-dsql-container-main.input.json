@@ -9,9 +9,9 @@
   "rds_port": null,
   "rds_dbname": null,
   "use_rds": false,
+  "use_dsql": true,
   "dsql_endpoint": "vectordsqlclusteridentifier.dsql.ap-northeast-1.on.aws",
   "dsql_region": "ap-northeast-1",
-  "use_dsql": true,
   "scheduler": {
     "schedules": [
       {
@@ -33,6 +33,7 @@
     ],
     "has_schedules": true
   },
+  "origin_verify_sha256": "0f8c7a119205d19929c246893175d831980207dc940f058f25dfbac70cfbedb6",
   "lambda_role": {
     "external": true,
     "cfn_properties": {
@@ -134,6 +135,9 @@
                 "Resource": [
                   {
                     "Fn::Sub": "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/sandbox-pocket-example-dsql-main-pocket/*"
+                  },
+                  {
+                    "Fn::Sub": "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/sandbox-pocket-example-dsql-pocket/*"
                   }
                 ]
               }
@@ -256,7 +260,27 @@
       "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/sandbox-pocket-example-dsql-main-pocket/*"
     ]
   },
-  "shared_secrets": null,
+  "shared_secrets": {
+    "store": "ssm",
+    "managed": {
+      "POCKET_ORIGIN_VERIFY_SECRET": {
+        "type": "origin_verify_secret",
+        "options": {},
+        "shared": false
+      }
+    },
+    "user": {},
+    "extra_resources": [],
+    "require_list_secrets": false,
+    "region": "ap-northeast-1",
+    "pocket_key": "sandbox-pocket-example-dsql-pocket",
+    "stage": "sandbox",
+    "project_name": "pocket-example-dsql",
+    "allowed_sm_resources": [],
+    "allowed_ssm_resources": [
+      "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/sandbox-pocket-example-dsql-pocket/*"
+    ]
+  },
   "dockerfile_path": "Dockerfile",
   "envs": {
     "DEPLOY_HASH": "abc1234"
@@ -325,6 +349,7 @@
         "domain": null,
         "create_records": true,
         "hosted_zone_id_override": null,
+        "origin_verify": true,
         "disable_execute_api_endpoint": false,
         "hosted_zone_id": null
       },
@@ -419,10 +444,14 @@
     "compute_type": "BUILD_GENERAL1_MEDIUM",
     "depot_project_id": null
   },
+  "origin_verify_function_name": "sandbox-pocket-example-dsql-pocket-origin-verify-main",
+  "origin_verify_log_group_name": "/aws/lambda/sandbox-pocket-example-dsql-pocket-origin-verify-main",
+  "use_origin_verify": true,
   "lambda_architecture": "x86_64",
   "allowed_sm_resources": [],
   "allowed_ssm_resources": [
-    "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/sandbox-pocket-example-dsql-main-pocket/*"
+    "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/sandbox-pocket-example-dsql-main-pocket/*",
+    "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/sandbox-pocket-example-dsql-pocket/*"
   ],
   "require_list_secrets": false,
   "inbound_runtime_config": {

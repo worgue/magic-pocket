@@ -82,6 +82,9 @@
             "Resource": [
               {
                 "Fn::Sub": "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/sandbox-pocket-example-dsql-main-pocket/*"
+              },
+              {
+                "Fn::Sub": "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/sandbox-pocket-example-dsql-pocket/*"
               }
             ]
           }
@@ -198,7 +201,8 @@
               "ssm:GetParametersByPath"
             ],
             "Resource": [
-              "arn:aws:ssm:ap-northeast-1:123456789012:parameter/sandbox-pocket-example-dsql-main-pocket/*"
+              "arn:aws:ssm:ap-northeast-1:123456789012:parameter/sandbox-pocket-example-dsql-main-pocket/*",
+              "arn:aws:ssm:ap-northeast-1:123456789012:parameter/sandbox-pocket-example-dsql-pocket/*"
             ]
           }
         ]

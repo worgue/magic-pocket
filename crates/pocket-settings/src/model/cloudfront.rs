@@ -520,6 +520,8 @@ pub struct CloudFront {
     pub managed_assets: Option<String>,
     #[serde(default)]
     pub waf: Option<CloudFrontWaf>,
+    /// 廃止予定。true / false のどちらでも挙動は変わらない (lambda route があれば
+    /// 常に origin verify が働く)
     #[serde(default)]
     pub enable_origin_verify: bool,
 }

@@ -10,6 +10,7 @@ use anyhow::{anyhow, Result};
 use base64::Engine as _;
 use magic_pocket_settings::context::{Context, SecretsContext};
 use serde_json::Value as Json;
+use sha2::{Digest, Sha256};
 
 use super::secret_store::ManagedSecrets;
 use crate::status::sink::Sink;
@@ -81,6 +82,15 @@ pub fn origin_verify_secret(secrets: &ManagedSecrets, sink: &mut dyn Sink) -> St
             String::new()
         }
     }
+}
+
+/// origin verify の secret の sha256 (hex)。store に無ければ `None`。
+/// container の authorizer の Lambda には、secret そのものではなくこの値を渡す
+pub fn origin_verify_sha256(secrets: &ManagedSecrets) -> Option<String> {
+    let secret = secrets
+        .get(ORIGIN_VERIFY_SECRET_KEY)
+        .and_then(Json::as_str)?;
+    Some(hex::encode(Sha256::digest(secret.as_bytes())))
 }
 
 /// KVS に書く token_secret の値。無い・文字列でないときは警告して `None`
@@ -178,6 +188,17 @@ mod tests {
             ""
         );
         assert_eq!(sink.0.len(), 1);
+    }
+
+    #[test]
+    fn test_origin_verify_sha256_is_hash_of_secret() {
+        let stored = secrets(json!({ORIGIN_VERIFY_SECRET_KEY: "abc"}));
+        assert_eq!(
+            origin_verify_sha256(&stored).as_deref(),
+            // `printf abc | sha256sum`
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+        assert_eq!(origin_verify_sha256(&secrets(json!({}))), None);
     }
 
     #[test]

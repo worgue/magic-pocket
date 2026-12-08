@@ -37,7 +37,9 @@
     },
     "rds": null,
     "secrets": {
-      "origin_verify_secret": {},
+      "origin_verify_secret": {
+        "web": "vector-pocket_origin_verify_secret"
+      },
       "signing_public_key_pem": {},
       "waf_allow_secret_values": {}
     },
@@ -80,7 +82,7 @@
       "name": "sandbox-pocket-example-dsql-container-main",
       "region": "ap-northeast-1",
       "tags": [],
-      "template_hash": "14bff19861823f0d"
+      "template_hash": "cd7c4353c4a80993"
     },
     {
       "capabilities": [],
@@ -101,7 +103,7 @@
       "name": "sandbox-pocket-example-dsql-web-cloudfront",
       "region": "ap-northeast-1",
       "tags": [],
-      "template_hash": "87418b54d7ad93c4"
+      "template_hash": "f462914bb6673bd3"
     }
   ],
   "stage": "sandbox"

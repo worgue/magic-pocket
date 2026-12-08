@@ -38,6 +38,91 @@ Resources:
           "DEPLOY_HASH": "abc1234"
           "SIGNING_KEY_ID":
             Fn::ImportValue: "prod-cf-web-public-key-id"
+  "DirectLambdaFunction":
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: "prod-cf-pocket-app-direct"
+      PackageType: Image
+      Architectures:
+        - "x86_64"
+      MemorySize: "512"
+      Timeout: "30"
+      Role: {"Fn::GetAtt": "LambdaRole.Arn"}
+      Code:
+        ImageUri:
+          Fn::Sub: "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/prod-cf-pocket-app-lambda:prod"
+      ImageConfig:
+        Command:
+          - "pocket.django.lambda_handlers.wsgi_handler"
+      Environment:
+        Variables:
+          "POCKET_STAGE": "prod"
+          # runtime が自分の [container.<name>] を選択するための識別子
+          "POCKET_CONTAINER": "app"
+          "DEPLOY_HASH": "abc1234"
+          "SIGNING_KEY_ID":
+            Fn::ImportValue: "prod-cf-web-public-key-id"
+  "PlainLambdaFunction":
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: "prod-cf-pocket-app-plain"
+      PackageType: Image
+      Architectures:
+        - "x86_64"
+      MemorySize: "512"
+      Timeout: "30"
+      Role: {"Fn::GetAtt": "LambdaRole.Arn"}
+      Code:
+        ImageUri:
+          Fn::Sub: "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/prod-cf-pocket-app-lambda:prod"
+      ImageConfig:
+        Command:
+          - "pocket.django.lambda_handlers.wsgi_handler"
+      Environment:
+        Variables:
+          "POCKET_STAGE": "prod"
+          # runtime が自分の [container.<name>] を選択するための識別子
+          "POCKET_CONTAINER": "app"
+          "DEPLOY_HASH": "abc1234"
+          "SIGNING_KEY_ID":
+            Fn::ImportValue: "prod-cf-web-public-key-id"
+
+  # origin verify: lambda route に載せた handler の API は、CloudFront が付ける
+  # secret header (X-Pocket-Origin-Verify) を持つ request だけを通す。
+  # 関数が持つのは secret の sha256 だけ (secret そのものは template に入れない)
+  OriginVerifyAuthorizerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: "/aws/lambda/prod-cf-pocket-origin-verify-app"
+      RetentionInDays: 365
+
+  OriginVerifyAuthorizerFunction:
+    Type: AWS::Lambda::Function
+    DependsOn:
+      - OriginVerifyAuthorizerLogGroup
+    Properties:
+      FunctionName: "prod-cf-pocket-origin-verify-app"
+      Runtime: python3.13
+      Handler: index.handler
+      MemorySize: 128
+      Timeout: 5
+      Role: {"Fn::GetAtt": "LambdaRole.Arn"}
+      Environment:
+        Variables:
+          "ORIGIN_VERIFY_SHA256": "0f8c7a119205d19929c246893175d831980207dc940f058f25dfbac70cfbedb6"
+      Code:
+        ZipFile: |
+          import hashlib
+          import hmac
+          import os
+
+          EXPECTED = os.environ["ORIGIN_VERIFY_SHA256"]
+
+
+          def handler(event, context):
+              value = (event.get("headers") or {}).get("x-pocket-origin-verify", "")
+              digest = hashlib.sha256(value.encode()).hexdigest()
+              return {"isAuthorized": hmac.compare_digest(digest, EXPECTED)}
 
   "WsgiApigatewayCloudWatchLogsGroup":
     Type: AWS::Logs::LogGroup
@@ -56,9 +141,17 @@ Resources:
 
   "WsgiApiGatewayManagedOverrides":
     Type: AWS::ApiGatewayV2::ApiGatewayManagedOverrides
+    DependsOn:
+      - "WsgiOriginVerifyPermission"
     Properties:
       ApiId:
         Ref: "WsgiApi"
+      # quick create が作る $default route。ANY /{proxy+} と両方に認可を付ける
+      # (片方だけだと、もう片方から素通りする)
+      Route:
+        AuthorizationType: CUSTOM
+        AuthorizerId:
+          Ref: "WsgiOriginVerifyAuthorizer"
       Stage:
         AutoDeploy: true
         AccessLogSettings:
@@ -84,10 +177,14 @@ Resources:
     Type: AWS::ApiGatewayV2::Route
     DependsOn:
       - "WsgiIntegration"
+      - "WsgiOriginVerifyPermission"
     Properties:
       ApiId:
         Ref: "WsgiApi"
       RouteKey: "ANY /{proxy+}"
+      AuthorizationType: CUSTOM
+      AuthorizerId:
+        Ref: "WsgiOriginVerifyAuthorizer"
       Target:
         Fn::Join:
           - /
@@ -132,6 +229,237 @@ Resources:
             - Ref: "WsgiApi"
             - "/*/*"
 
+  "WsgiOriginVerifyAuthorizer":
+    Type: AWS::ApiGatewayV2::Authorizer
+    Properties:
+      ApiId:
+        Ref: "WsgiApi"
+      Name: origin-verify
+      AuthorizerType: REQUEST
+      AuthorizerPayloadFormatVersion: "2.0"
+      EnableSimpleResponses: true
+      # header が無い request は、authorizer を呼ばずに 401 になる
+      IdentitySource:
+        - "$request.header.X-Pocket-Origin-Verify"
+      AuthorizerResultTtlInSeconds: 3600
+      AuthorizerUri:
+        Fn::Join:
+          - ""
+          - - "arn:"
+            - Ref: "AWS::Partition"
+            - ":apigateway:"
+            - Ref: "AWS::Region"
+            - ":lambda:path/2015-03-31/functions/"
+            - Fn::GetAtt: OriginVerifyAuthorizerFunction.Arn
+            - /invocations
+
+  "WsgiOriginVerifyPermission":
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName:
+        Ref: OriginVerifyAuthorizerFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn:
+        Fn::Join:
+          - ""
+          - - "arn:"
+            - Ref: "AWS::Partition"
+            - ":execute-api:"
+            - Ref: "AWS::Region"
+            - ":"
+            - Ref: "AWS::AccountId"
+            - ":"
+            - Ref: "WsgiApi"
+            - "/authorizers/"
+            - Ref: "WsgiOriginVerifyAuthorizer"
+
+  "DirectApigatewayCloudWatchLogsGroup":
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: "prod-cf-app-direct-apigateway"
+      RetentionInDays: 365
+
+  "DirectApi":
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: "prod-cf-app-direct"
+      ProtocolType: HTTP
+      Target:
+        Fn::GetAtt: "DirectLambdaFunction.Arn"
+      DisableExecuteApiEndpoint: "False"
+
+  "DirectApiGatewayManagedOverrides":
+    Type: AWS::ApiGatewayV2::ApiGatewayManagedOverrides
+    Properties:
+      ApiId:
+        Ref: "DirectApi"
+      Stage:
+        AutoDeploy: true
+        AccessLogSettings:
+          DestinationArn:
+            Fn::GetAtt: "DirectApigatewayCloudWatchLogsGroup.Arn"
+          Format: >-
+            {"requestTime": "$context.requestTime",
+            "requestId": "$context.requestId",
+            "httpMethod": "$context.httpMethod",
+            "path": "$context.path",
+            "routeKey": "$context.routeKey",
+            "status": $context.status,
+            "responseLatency": $context.responseLatency,
+            "integrationRequestId": "$context.integration.requestId",
+            "functionResponseStatus": "$context.integration.status",
+            "integrationLatency": "$context.integration.latency",
+            "integrationServiceStatus": "$context.integration.integrationStatus",
+            "integrationErrorMessage": "$context.integrationErrorMessage",
+            "ip": "$context.identity.sourceIp",
+            "userAgent": "$context.identity.userAgent"}
+
+  "DirectRoute":
+    Type: AWS::ApiGatewayV2::Route
+    DependsOn:
+      - "DirectIntegration"
+    Properties:
+      ApiId:
+        Ref: "DirectApi"
+      RouteKey: "ANY /{proxy+}"
+      Target:
+        Fn::Join:
+          - /
+          - - integrations
+            - Ref: "DirectIntegration"
+
+  "DirectIntegration":
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId:
+        Ref: "DirectApi"
+      IntegrationType: AWS_PROXY
+      IntegrationUri:
+        Fn::Join:
+          - ""
+          - - "arn:"
+            - Ref: "AWS::Partition"
+            - ":apigateway:"
+            - Ref: "AWS::Region"
+            - ":lambda:path/2015-03-31/functions/"
+            - Fn::GetAtt: "DirectLambdaFunction.Arn"
+            - /invocations
+      PayloadFormatVersion: "2.0"
+
+  "DirectPermission":
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName:
+        Ref: "DirectLambdaFunction"
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn:
+        Fn::Join:
+          - ""
+          - - "arn:"
+            - Ref: "AWS::Partition"
+            - ":execute-api:"
+            - Ref: "AWS::Region"
+            - ":"
+            - Ref: "AWS::AccountId"
+            - ":"
+            - Ref: "DirectApi"
+            - "/*/*"
+
+  "PlainApigatewayCloudWatchLogsGroup":
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: "prod-cf-app-plain-apigateway"
+      RetentionInDays: 365
+
+  "PlainApi":
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: "prod-cf-app-plain"
+      ProtocolType: HTTP
+      Target:
+        Fn::GetAtt: "PlainLambdaFunction.Arn"
+      DisableExecuteApiEndpoint: "False"
+
+  "PlainApiGatewayManagedOverrides":
+    Type: AWS::ApiGatewayV2::ApiGatewayManagedOverrides
+    Properties:
+      ApiId:
+        Ref: "PlainApi"
+      Stage:
+        AutoDeploy: true
+        AccessLogSettings:
+          DestinationArn:
+            Fn::GetAtt: "PlainApigatewayCloudWatchLogsGroup.Arn"
+          Format: >-
+            {"requestTime": "$context.requestTime",
+            "requestId": "$context.requestId",
+            "httpMethod": "$context.httpMethod",
+            "path": "$context.path",
+            "routeKey": "$context.routeKey",
+            "status": $context.status,
+            "responseLatency": $context.responseLatency,
+            "integrationRequestId": "$context.integration.requestId",
+            "functionResponseStatus": "$context.integration.status",
+            "integrationLatency": "$context.integration.latency",
+            "integrationServiceStatus": "$context.integration.integrationStatus",
+            "integrationErrorMessage": "$context.integrationErrorMessage",
+            "ip": "$context.identity.sourceIp",
+            "userAgent": "$context.identity.userAgent"}
+
+  "PlainRoute":
+    Type: AWS::ApiGatewayV2::Route
+    DependsOn:
+      - "PlainIntegration"
+    Properties:
+      ApiId:
+        Ref: "PlainApi"
+      RouteKey: "ANY /{proxy+}"
+      Target:
+        Fn::Join:
+          - /
+          - - integrations
+            - Ref: "PlainIntegration"
+
+  "PlainIntegration":
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId:
+        Ref: "PlainApi"
+      IntegrationType: AWS_PROXY
+      IntegrationUri:
+        Fn::Join:
+          - ""
+          - - "arn:"
+            - Ref: "AWS::Partition"
+            - ":apigateway:"
+            - Ref: "AWS::Region"
+            - ":lambda:path/2015-03-31/functions/"
+            - Fn::GetAtt: "PlainLambdaFunction.Arn"
+            - /invocations
+      PayloadFormatVersion: "2.0"
+
+  "PlainPermission":
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName:
+        Ref: "PlainLambdaFunction"
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn:
+        Fn::Join:
+          - ""
+          - - "arn:"
+            - Ref: "AWS::Partition"
+            - ":execute-api:"
+            - Ref: "AWS::Region"
+            - ":"
+            - Ref: "AWS::AccountId"
+            - ":"
+            - Ref: "PlainApi"
+            - "/*/*"
+
 
 
 
@@ -155,3 +483,31 @@ Outputs:
   "WsgiApiEndpoint":
     Value:
       Fn::GetAtt: "WsgiApi.ApiEndpoint"
+  "DirectLambdaFunction":
+    Value:
+      Fn::GetAtt: "DirectLambdaFunction.Arn"
+  "DirectApiDomain":
+    Value:
+      Fn::Sub:
+        - "${ApiId}.execute-api.${AWS::Region}.amazonaws.com"
+        - ApiId:
+            Ref: "DirectApi"
+    Export:
+      Name: "prod-cf-app-direct-api-domain"
+  "DirectApiEndpoint":
+    Value:
+      Fn::GetAtt: "DirectApi.ApiEndpoint"
+  "PlainLambdaFunction":
+    Value:
+      Fn::GetAtt: "PlainLambdaFunction.Arn"
+  "PlainApiDomain":
+    Value:
+      Fn::Sub:
+        - "${ApiId}.execute-api.${AWS::Region}.amazonaws.com"
+        - ApiId:
+            Ref: "PlainApi"
+    Export:
+      Name: "prod-cf-app-plain-api-domain"
+  "PlainApiEndpoint":
+    Value:
+      Fn::GetAtt: "PlainApi.ApiEndpoint"

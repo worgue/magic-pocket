@@ -24,6 +24,9 @@
               },
               {
                 "Fn::Sub": "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/sandbox-pocket-example-neon-pocket-user/neon_database_url"
+              },
+              {
+                "Fn::Sub": "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/sandbox-pocket-example-neon-pocket/*"
               }
             ]
           }
@@ -73,7 +76,8 @@
             ],
             "Resource": [
               "arn:aws:ssm:ap-southeast-1:123456789012:parameter/sandbox-pocket-example-neon-main-pocket/*",
-              "arn:aws:ssm:ap-southeast-1:123456789012:parameter/sandbox-pocket-example-neon-pocket-user/neon_database_url"
+              "arn:aws:ssm:ap-southeast-1:123456789012:parameter/sandbox-pocket-example-neon-pocket-user/neon_database_url",
+              "arn:aws:ssm:ap-southeast-1:123456789012:parameter/sandbox-pocket-example-neon-pocket/*"
             ]
           }
         ]

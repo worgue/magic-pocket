@@ -76,6 +76,12 @@ Resources:
             CustomOriginConfig:
               OriginProtocolPolicy: https-only
               HTTPSPort: 443
+            # CloudFront → origin にのみ付与する secret header。viewer が同名 header
+            # を送っても CloudFront が上書きするため詐称不可。origin (API GW / Lambda)
+            # 直叩きを検出するために OriginVerifyMiddleware が同値を検証する。
+            OriginCustomHeaders:
+              - HeaderName: "X-Pocket-Origin-Verify"
+                HeaderValue: "vector-pocket_origin_verify_secret"
         DefaultCacheBehavior:
           CachePolicyId: "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" # Managed-CachingDisabled
           OriginRequestPolicyId: "b689b0a8-53d0-40ab-baf2-68738e2966ac" # Managed-AllViewerExceptHostHeader

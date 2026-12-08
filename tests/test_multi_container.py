@@ -287,9 +287,10 @@ def test_unshared_secret_lives_in_container_store():
     assert django_sc.pocket_key == "dev-testprj-mydjango-pocket"
     # secrets 宣言の無い container には container store view が付かない
     assert context.container["v2"].secrets is None
-    # shared store union には shared 宣言が無ければ managed は入らない
+    # shared store union に入る managed は、shared 宣言が無ければ自動注入の分だけ
+    # (lambda route があるので origin verify の secret)
     assert context.secrets is not None
-    assert context.secrets.managed == {}
+    assert set(context.secrets.managed) == {"POCKET_ORIGIN_VERIFY_SECRET"}
     assert context.secrets.pocket_key == "dev-testprj-pocket"
 
 

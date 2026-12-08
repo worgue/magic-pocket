@@ -9,10 +9,11 @@
   "rds_port": null,
   "rds_dbname": null,
   "use_rds": false,
+  "use_dsql": false,
   "dsql_endpoint": null,
   "dsql_region": null,
-  "use_dsql": false,
   "scheduler": null,
+  "origin_verify_sha256": "0f8c7a119205d19929c246893175d831980207dc940f058f25dfbac70cfbedb6",
   "lambda_role": {
     "external": false,
     "cfn_properties": {
@@ -52,6 +53,9 @@
                   },
                   {
                     "Fn::Sub": "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/sandbox-pocket-example-pocket-user/tidb_database_url"
+                  },
+                  {
+                    "Fn::Sub": "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/sandbox-pocket-example-pocket/*"
                   }
                 ]
               }
@@ -119,7 +123,13 @@
   },
   "shared_secrets": {
     "store": "ssm",
-    "managed": {},
+    "managed": {
+      "POCKET_ORIGIN_VERIFY_SECRET": {
+        "type": "origin_verify_secret",
+        "options": {},
+        "shared": false
+      }
+    },
     "user": {
       "DATABASE_URL": {
         "name": "/sandbox-pocket-example-pocket-user/tidb_database_url",
@@ -135,7 +145,8 @@
     "project_name": "pocket-example",
     "allowed_sm_resources": [],
     "allowed_ssm_resources": [
-      "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/sandbox-pocket-example-pocket-user/tidb_database_url"
+      "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/sandbox-pocket-example-pocket-user/tidb_database_url",
+      "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/sandbox-pocket-example-pocket/*"
     ]
   },
   "dockerfile_path": "pocket.Dockerfile",
@@ -203,6 +214,7 @@
         "domain": null,
         "create_records": true,
         "hosted_zone_id_override": null,
+        "origin_verify": true,
         "disable_execute_api_endpoint": false,
         "hosted_zone_id": null
       },
@@ -250,11 +262,15 @@
     "compute_type": "BUILD_GENERAL1_MEDIUM",
     "depot_project_id": null
   },
+  "origin_verify_function_name": "sandbox-pocket-example-pocket-origin-verify-main",
+  "origin_verify_log_group_name": "/aws/lambda/sandbox-pocket-example-pocket-origin-verify-main",
+  "use_origin_verify": true,
   "lambda_architecture": "x86_64",
   "allowed_sm_resources": [],
   "allowed_ssm_resources": [
     "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/sandbox-pocket-example-main-pocket/*",
-    "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/sandbox-pocket-example-pocket-user/tidb_database_url"
+    "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/sandbox-pocket-example-pocket-user/tidb_database_url",
+    "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/sandbox-pocket-example-pocket/*"
   ],
   "require_list_secrets": false,
   "inbound_runtime_config": {}

@@ -23,7 +23,7 @@ use crate::model::{
 };
 use crate::types::{FormatStr, OrderedMap, StrOrInt};
 
-/// enable_origin_verify 用 managed secret の予約キー
+/// origin verify 用 managed secret の予約キー
 const ORIGIN_VERIFY_SECRET_KEY: &str = "POCKET_ORIGIN_VERIFY_SECRET";
 /// `pocket.naming.DSQL_ENDPOINT`
 const DSQL_ENDPOINT: &str = "dsql_endpoint";
@@ -191,10 +191,20 @@ impl<'a> Builder<'a> {
 
     // ---- secrets ----
 
+    /// `_lambda_route_handlers`: どれかの cloudfront の lambda route が指す handler の参照
+    fn lambda_route_handlers(&self) -> impl Iterator<Item = &str> {
+        self.s
+            .cloudfront
+            .values()
+            .flat_map(|cf| cf.routes.iter())
+            .filter(|r| r.r#type == RouteType::Lambda)
+            .filter_map(|r| r.handler.as_deref().filter(|h| !h.is_empty()))
+    }
+
     /// `_injected_managed_specs`
     fn injected_managed_specs(&self) -> OrderedMap<ManagedSecretSpec> {
         let mut injected = OrderedMap::default();
-        if self.s.cloudfront.values().any(|cf| cf.enable_origin_verify) {
+        if self.lambda_route_handlers().next().is_some() {
             injected.insert(
                 ORIGIN_VERIFY_SECRET_KEY,
                 managed_spec(ManagedSecretType::OriginVerifySecret),
@@ -439,6 +449,7 @@ impl<'a> Builder<'a> {
     fn api_gateway(
         &self,
         apigw: &crate::model::ApiGateway,
+        on_lambda_route: bool,
     ) -> Result<ApiGatewayContext, ContextError> {
         let domain = if apigw.create_records {
             apigw.domain.as_deref()
@@ -449,6 +460,7 @@ impl<'a> Builder<'a> {
             domain: apigw.domain.clone(),
             create_records: apigw.create_records,
             hosted_zone_id_override: apigw.hosted_zone_id_override.clone(),
+            origin_verify: on_lambda_route && !apigw.allow_direct,
             disable_execute_api_endpoint: apigw.domain.as_deref().is_some_and(|d| !d.is_empty()),
             hosted_zone_id: self
                 .hosted_zone_id(domain, apigw.hosted_zone_id_override.as_deref())?,
@@ -462,10 +474,15 @@ impl<'a> Builder<'a> {
         container: &str,
         resource_prefix: &str,
     ) -> Result<LambdaHandlerContext, ContextError> {
+        let mut on_lambda_route = false;
+        for reference in self.lambda_route_handlers() {
+            let (c_name, h_key) = parse_handler_ref(reference)?;
+            on_lambda_route |= c_name == container && h_key == key;
+        }
         let apigateway = handler
             .apigateway
             .as_ref()
-            .map(|a| self.api_gateway(a))
+            .map(|a| self.api_gateway(a, on_lambda_route))
             .transpose()?;
         let sqs = handler.sqs.as_ref().map(|sqs| {
             let name = format!("{resource_prefix}{container}-{key}");
@@ -536,6 +553,7 @@ impl<'a> Builder<'a> {
             .as_ref()
             .map(|d| DjangoContext::from_settings(d, Some((self.s, c))))
             .transpose()?;
+        let origin_verify_function_name = format!("{resource_prefix}origin-verify-{name}");
         let mut ctx = ContainerContext {
             name: name.to_string(),
             vpc,
@@ -582,6 +600,9 @@ impl<'a> Builder<'a> {
                 compute_type: c.build.compute_type.clone(),
                 depot_project_id: c.build.depot_project_id.clone(),
             },
+            origin_verify_log_group_name: format!("/aws/lambda/{origin_verify_function_name}"),
+            origin_verify_function_name,
+            use_origin_verify: false,
             lambda_architecture: String::new(),
             allowed_sm_resources: Vec::new(),
             allowed_ssm_resources: Vec::new(),
@@ -946,6 +967,7 @@ impl<'a> Builder<'a> {
             }
         });
         let managed_assets = cf.managed_assets.clone();
+        let has_lambda_route = routes.iter().any(|r| r.is_lambda);
         let default_route = routes
             .iter()
             .find(|r| r.is_default)
@@ -985,7 +1007,7 @@ impl<'a> Builder<'a> {
                 .filter(|r| r.is_lambda && !r.is_default)
                 .cloned()
                 .collect(),
-            has_lambda_route: routes.iter().any(|r| r.is_lambda),
+            has_lambda_route,
             managed_asset_files: self.managed_asset_files(managed_assets.as_deref()),
             routes,
             signing_key: cf.signing_key.clone(),
@@ -995,7 +1017,7 @@ impl<'a> Builder<'a> {
             managed_assets,
             deploy_hash,
             waf,
-            enable_origin_verify: cf.enable_origin_verify,
+            enable_origin_verify: has_lambda_route,
             hosted_zone_id: self
                 .hosted_zone_id(cf.domain.as_deref(), cf.hosted_zone_id_override.as_deref())?,
         })

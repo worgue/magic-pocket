@@ -214,6 +214,7 @@
           },
           "wsgi": {
             "apigateway": {
+              "allow_direct": false,
               "create_records": false,
               "domain": "api.example.com",
               "hosted_zone_id_override": "Z123"
@@ -592,6 +593,7 @@
           },
           "wsgi": {
             "apigateway": {
+              "allow_direct": false,
               "create_records": false,
               "domain": "api.example.com",
               "hosted_zone_id_override": "Z123"

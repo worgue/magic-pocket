@@ -30,7 +30,7 @@ from .utils import (
     route_logical_name,
 )
 
-# enable_origin_verify 用 managed secret の予約キー。Lambda runtime env 名にも
+# origin verify 用 managed secret の予約キー。Lambda runtime env 名にも
 # なる (string secret はキー名がそのまま env 名)。pocket.django.origin_verify の
 # ORIGIN_VERIFY_SECRET_ENV と一致させること。
 ORIGIN_VERIFY_SECRET_KEY = "POCKET_ORIGIN_VERIFY_SECRET"  # noqa: S105 secret 値ではなくキー/env 名
@@ -47,6 +47,9 @@ class ApiGatewayContext(BaseModel):
     domain: str | None = None
     create_records: bool = True
     hosted_zone_id_override: str | None = None
+    # この API に origin verify の Lambda authorizer を付けるか
+    # (どれかの cloudfront の lambda route に載っていて、allow_direct でない)
+    origin_verify: bool = False
 
     @computed_field
     def disable_execute_api_endpoint(self) -> bool:
@@ -61,11 +64,14 @@ class ApiGatewayContext(BaseModel):
         )
 
     @classmethod
-    def from_settings(cls, apigw: settings.ApiGateway) -> ApiGatewayContext:
+    def from_settings(
+        cls, apigw: settings.ApiGateway, *, on_lambda_route: bool
+    ) -> ApiGatewayContext:
         return cls(
             domain=apigw.domain,
             create_records=apigw.create_records,
             hosted_zone_id_override=apigw.hosted_zone_id_override,
+            origin_verify=on_lambda_route and not apigw.allow_direct,
         )
 
 
@@ -156,7 +162,10 @@ class LambdaHandlerContext(BaseModel):
     ) -> LambdaHandlerContext:
         apigw_ctx = None
         if handler.apigateway:
-            apigw_ctx = ApiGatewayContext.from_settings(handler.apigateway)
+            apigw_ctx = ApiGatewayContext.from_settings(
+                handler.apigateway,
+                on_lambda_route=(container, key) in _lambda_route_handlers(root),
+            )
         sqs_ctx = None
         if handler.sqs:
             sqs_ctx = SqsContext.from_settings(
@@ -180,6 +189,16 @@ class LambdaHandlerContext(BaseModel):
             function_name=function_name,
             log_group_name=f"/aws/lambda/{function_name}",
         )
+
+
+def _lambda_route_handlers(root: settings.Settings) -> set[tuple[str, str]]:
+    """cloudfront の lambda route が指す handler の (container, handler key)。"""
+    return {
+        settings.parse_handler_ref(route.handler)
+        for cf in root.cloudfront.values()
+        for route in cf.routes
+        if route.type == "lambda" and route.handler
+    }
 
 
 class SecretsContext(BaseModel):
@@ -371,14 +390,15 @@ class SesContext(BaseModel):
 def _injected_managed_specs(root: settings.Settings) -> dict[str, ManagedSecretSpec]:
     """自動注入する managed secret spec (origin verify / waf allow header)。
 
-    enable_origin_verify の検証用 secret と waf.allow_rules の header secret は
+    origin verify の検証用 secret (どれかの cloudfront に lambda route があれば
+    必ず要る) と waf.allow_rules の header secret は
     managed secret として自動注入する。これにより生成 (mediator) / 保存 (SM/SSM) /
     IAM / runtime env 注入の既存経路にそのまま乗る。origin verify のキー名は
     magic-pocket の内部詳細に閉じ、waf 側は利用者宣言のキー名を使う
     (既存 secret との衝突は settings 側で検証済み)。
     """
     injected: dict[str, ManagedSecretSpec] = {}
-    if any(cf.enable_origin_verify for cf in root.cloudfront.values()):
+    if _lambda_route_handlers(root):
         injected[ORIGIN_VERIFY_SECRET_KEY] = ManagedSecretSpec(
             type="origin_verify_secret"
         )
@@ -522,6 +542,19 @@ class ContainerContext(BaseModel):
     external_role_prefix: str = ""
     efs_local_mount_path: str = ""
     build: BuildContext = BuildContext()
+    # origin verify の Lambda authorizer (container ごとに 1 つ)。作るのは
+    # use_origin_verify のときだけ
+    origin_verify_function_name: str
+    origin_verify_log_group_name: str
+
+    @computed_field
+    @property
+    def use_origin_verify(self) -> bool:
+        """origin verify の authorizer を付ける handler が 1 つでもあるか。"""
+        return any(
+            h.apigateway is not None and h.apigateway.origin_verify
+            for h in self.handlers.values()
+        )
 
     @computed_field
     @property
@@ -609,6 +642,8 @@ class ContainerContext(BaseModel):
         if c.django:
             django_ctx = DjangoContext.from_settings(c.django, root=root, container=c)
 
+        origin_verify_function_name = f"{resource_prefix}origin-verify-{name}"
+
         return cls(
             name=name,
             vpc=vpc_ctx,
@@ -643,6 +678,8 @@ class ContainerContext(BaseModel):
             external_role_prefix=root.external_role_prefix,
             efs_local_mount_path=efs_local_mount_path,
             build=BuildContext.from_settings(c.build),
+            origin_verify_function_name=origin_verify_function_name,
+            origin_verify_log_group_name=f"/aws/lambda/{origin_verify_function_name}",
         )
 
 
@@ -1389,6 +1426,8 @@ class CloudFrontContext(BaseModel):
     managed_assets: str | None = None
     deploy_hash: str = ""
     waf: CloudFrontWafContext | None = None
+    # lambda route の origin に secret header を付けるか (lambda route があれば常に
+    # true。設定の enable_origin_verify と handler の allow_direct には依らない)
     enable_origin_verify: bool = False
 
     @computed_field
@@ -1551,7 +1590,7 @@ class CloudFrontContext(BaseModel):
                 if cf.waf is not None
                 else None
             ),
-            enable_origin_verify=cf.enable_origin_verify,
+            enable_origin_verify=any(r.is_lambda for r in routes),
         )
 
 

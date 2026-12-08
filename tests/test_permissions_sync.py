@@ -95,6 +95,7 @@ RESOURCE_TYPE_ACTIONS: dict[str, list[str]] = {
     "AWS::ApiGatewayV2::Api": ["apigateway:*"],
     "AWS::ApiGatewayV2::ApiGatewayManagedOverrides": ["apigateway:*"],
     "AWS::ApiGatewayV2::ApiMapping": ["apigateway:*"],
+    "AWS::ApiGatewayV2::Authorizer": ["apigateway:*"],
     "AWS::ApiGatewayV2::DomainName": ["apigateway:*"],
     "AWS::ApiGatewayV2::Integration": ["apigateway:*"],
     "AWS::ApiGatewayV2::Route": ["apigateway:*"],

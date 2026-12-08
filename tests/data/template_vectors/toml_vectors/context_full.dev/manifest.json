@@ -43,7 +43,9 @@
     },
     "rds": null,
     "secrets": {
-      "origin_verify_secret": {},
+      "origin_verify_secret": {
+        "web": "vector-pocket_origin_verify_secret"
+      },
       "signing_public_key_pem": {
         "web": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvector\n-----END PUBLIC KEY-----\n"
       },
@@ -123,7 +125,7 @@
       "name": "dev-ctx-container-web",
       "region": "ap-northeast-1",
       "tags": [],
-      "template_hash": "22b01419fd37e602"
+      "template_hash": "b06f6353c9042187"
     },
     {
       "capabilities": [
@@ -159,7 +161,7 @@
       "name": "dev-ctx-web-cloudfront",
       "region": "ap-northeast-1",
       "tags": [],
-      "template_hash": "f7e6b26f8a821187"
+      "template_hash": "2aba7cd7e4f4f96b"
     }
   ],
   "stage": "dev"

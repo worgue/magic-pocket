@@ -389,7 +389,11 @@ impl<'a> AwsEvaluator<'a> {
 
     // ---- container ----
 
-    async fn container(&mut self, c: &ContainerContext) -> Result<ResourceStatus> {
+    async fn container(
+        &mut self,
+        c: &ContainerContext,
+        sink: &mut dyn Sink,
+    ) -> Result<ResourceStatus> {
         let lambda = self.sdk.client::<aws_sdk_lambda::Client>(&c.region);
         let mut handlers = Vec::new();
         for handler in c.handlers.values() {
@@ -403,7 +407,7 @@ impl<'a> AwsEvaluator<'a> {
         let description = self.describe(&c.region, &name).await?;
         let mut stack = cfn_status(description.as_ref())?;
         if stack == ResourceStatus::Completed {
-            let template = self.container_template(c).await?;
+            let template = self.container_template(c, sink).await?;
             stack = stack_status(description.as_ref(), &template)?;
         }
         if let Some(status) = container_status::status_before_image(&handler_statuses, stack) {
@@ -416,10 +420,13 @@ impl<'a> AwsEvaluator<'a> {
         ))
     }
 
+    /// container の template (RDS / DSQL / VPC の実体と origin verify の secret を引いて描く)
     pub(crate) async fn container_template(
         &mut self,
         c: &ContainerContext,
+        sink: &mut dyn Sink,
     ) -> Result<StackTemplate> {
+        let origin_verify_sha256 = self.origin_verify_sha256(c, sink).await?;
         let rds = self.ctx.rds.as_ref().filter(|_| c.vpc.is_some());
         let rds_state = match rds.filter(|rds| rds.managed) {
             Some(rds) => self.rds_state_for_container(rds).await?,
@@ -440,6 +447,7 @@ impl<'a> AwsEvaluator<'a> {
             rds: rds_state,
             dsql_identifier,
             vpc_output,
+            origin_verify_sha256,
         };
         container::container_stack(
             c,
@@ -447,6 +455,29 @@ impl<'a> AwsEvaluator<'a> {
             self.ctx.dsql.as_ref(),
             self.ctx.scheduler.get(&c.name),
             &inputs,
+        )
+    }
+
+    /// authorizer の Lambda に渡す、origin verify の secret の sha256。
+    /// authorizer を付ける handler があるのに secret が store に無ければ、警告して空文字
+    /// (どの header の値とも一致しないので、認可は通らない。deploy は書き込む前に止める)
+    async fn origin_verify_sha256(
+        &mut self,
+        c: &ContainerContext,
+        sink: &mut dyn Sink,
+    ) -> Result<String> {
+        if !c.use_origin_verify {
+            return Ok(String::new());
+        }
+        let secrets = match self.ctx.secrets.as_ref() {
+            Some(view) => self.managed_secrets(view).await?.unwrap_or_default(),
+            None => ManagedSecrets::new(),
+        };
+        Ok(
+            template_secrets::origin_verify_sha256(&secrets).unwrap_or_else(|| {
+                template_secrets::origin_verify_secret(&secrets, sink);
+                String::new()
+            }),
         )
     }
 
@@ -987,7 +1018,7 @@ impl Evaluator for AwsEvaluator<'_> {
             // backup は deploy のたびに冪等に適用するので、常に COMPLETED
             Resource::Backup(_) => ResourceStatus::Completed,
             Resource::CloudFrontKeys(cf) => self.keys(cf, sink).await?,
-            Resource::Container(c) => self.container(c).await?,
+            Resource::Container(c) => self.container(c, sink).await?,
             Resource::Inbound(inlet) => self.inbound(inlet).await?,
             Resource::CloudFront(cf) => self.cloudfront(cf, sink).await?,
         };

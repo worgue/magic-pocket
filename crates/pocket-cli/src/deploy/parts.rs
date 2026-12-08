@@ -352,7 +352,7 @@ pub async fn run(cli: &CliEnv, part: DeployPart, sink: &mut dyn Sink) -> Result<
             let env = Env::new(cli, &sdk, &ctx, &toml_dir).await?;
             let stack = env
                 .aws()
-                .container_template(&ctx, find(&ctx, &container)?)
+                .container_template(&ctx, find(&ctx, &container)?, sink)
                 .await?;
             sink.print_inline(&stack.body);
             Ok(())

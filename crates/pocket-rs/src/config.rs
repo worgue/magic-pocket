@@ -6,7 +6,7 @@ use magic_pocket_settings::{LoadContext, Settings};
 
 use crate::error::{PocketError, Result};
 
-/// enable_origin_verify 用 managed secret の予約キー (= Lambda runtime env 名)。
+/// origin verify 用 managed secret の予約キー (= Lambda runtime env 名)。
 /// Python 側 pocket.context.ORIGIN_VERIFY_SECRET_KEY と一致させること。
 pub const ORIGIN_VERIFY_SECRET_KEY: &str = "POCKET_ORIGIN_VERIFY_SECRET";
 
@@ -474,10 +474,16 @@ fn pocket_config_from_settings(
     let s3_bucket_name = s3_bucket_name(settings, stage);
 
     // 自動注入 managed secret (Python の pocket.context._injected_managed_specs と
-    // 同じ導出)。enable_origin_verify の検証用 secret と waf.allow_rules の header
-    // secret は shared store の managed 扱いで runtime env に載せる
+    // 同じ導出)。origin verify の検証用 secret (どれかの cloudfront に lambda route が
+    // あれば必ず要る。enable_origin_verify の宣言には依らない) と waf.allow_rules の
+    // header secret は shared store の managed 扱いで runtime env に載せる
     let mut injected: Vec<(String, ManagedSecretSpec)> = Vec::new();
-    if settings.cloudfront.values().any(|c| c.enable_origin_verify) {
+    let has_lambda_route = settings
+        .cloudfront
+        .values()
+        .flat_map(|c| c.routes.iter())
+        .any(|r| r.r#type == settings_model::RouteType::Lambda);
+    if has_lambda_route {
         injected.push((
             ORIGIN_VERIFY_SECRET_KEY.to_string(),
             ManagedSecretSpec {
@@ -985,7 +991,8 @@ stages = ["dev"]
     #[test]
     fn test_origin_verify_secret_injected_without_secrets_section() {
         // Python の _injected_managed_specs 相当: secrets 宣言が無い container でも
-        // enable_origin_verify があれば shared view が作られ env に載る
+        // lambda route があれば (enable_origin_verify の宣言が無くても) shared view が
+        // 作られ env に載る
         let toml = r#"
 [general]
 region = "ap-northeast-1"
@@ -1002,7 +1009,6 @@ apigateway = {}
 [s3]
 
 [cloudfront.web]
-enable_origin_verify = true
 routes = [{ is_default = true, type = "lambda", handler = "main.wsgi" }]
 "#;
         let config = load_config_from_str(toml, "dev", None).unwrap();
@@ -1018,7 +1024,7 @@ routes = [{ is_default = true, type = "lambda", handler = "main.wsgi" }]
     }
 
     #[test]
-    fn test_origin_verify_disabled_or_absent_injects_nothing() {
+    fn test_origin_verify_without_lambda_route_injects_nothing() {
         let toml = r#"
 [general]
 region = "ap-northeast-1"

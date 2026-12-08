@@ -176,6 +176,7 @@
           },
           "wsgi": {
             "apigateway": {
+              "allow_direct": false,
               "create_records": true,
               "domain": "api.project.com",
               "hosted_zone_id_override": null
@@ -619,6 +620,7 @@
           },
           "wsgi": {
             "apigateway": {
+              "allow_direct": false,
               "create_records": true,
               "domain": "api.project.com",
               "hosted_zone_id_override": null

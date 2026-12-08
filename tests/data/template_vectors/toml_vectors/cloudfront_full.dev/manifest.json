@@ -122,7 +122,20 @@
       "name": "dev-cf-container-app",
       "region": "ap-northeast-1",
       "tags": [],
-      "template_hash": "fc64ae3f21188289"
+      "template_hash": "d255890428862aac"
+    },
+    {
+      "capabilities": [
+        "CAPABILITY_NAMED_IAM"
+      ],
+      "export": {},
+      "file": "container.dev-cf-container-other.yaml",
+      "input_file": "container.dev-cf-container-other.input.json",
+      "kind": "container",
+      "name": "dev-cf-container-other",
+      "region": "ap-northeast-1",
+      "tags": [],
+      "template_hash": "c6614567c67dd2b0"
     },
     {
       "capabilities": [],
@@ -136,7 +149,7 @@
       "name": "dev-cf-web-cloudfront",
       "region": "ap-northeast-1",
       "tags": [],
-      "template_hash": "9a107571bf26744f"
+      "template_hash": "3ea35c8ea1cf2f75"
     },
     {
       "capabilities": [],
