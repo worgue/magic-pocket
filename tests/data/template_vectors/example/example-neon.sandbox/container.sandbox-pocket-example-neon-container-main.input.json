@@ -14,6 +14,7 @@
   "dsql_region": null,
   "scheduler": null,
   "origin_verify_sha256": "0f8c7a119205d19929c246893175d831980207dc940f058f25dfbac70cfbedb6",
+  "image_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   "lambda_role": {
     "external": false,
     "cfn_properties": {

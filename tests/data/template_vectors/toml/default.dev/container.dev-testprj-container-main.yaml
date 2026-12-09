@@ -40,7 +40,7 @@ Resources:
       Role: {"Fn::GetAtt": "LambdaRole.Arn"}
       Code:
         ImageUri:
-          Fn::Sub: "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/dev-testprj-pocket-main-lambda:dev"
+          Fn::Sub: "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/dev-testprj-pocket-main-lambda@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
       ImageConfig:
         Command:
           - "pocket.django.lambda_handlers.wsgi_handler"
@@ -72,7 +72,7 @@ Resources:
       Role: {"Fn::GetAtt": "LambdaRole.Arn"}
       Code:
         ImageUri:
-          Fn::Sub: "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/dev-testprj-pocket-main-lambda:dev"
+          Fn::Sub: "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/dev-testprj-pocket-main-lambda@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
       ImageConfig:
         Command:
           - "pocket.django.lambda_handlers.management_command_handler"
@@ -104,7 +104,7 @@ Resources:
       Role: {"Fn::GetAtt": "LambdaRole.Arn"}
       Code:
         ImageUri:
-          Fn::Sub: "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/dev-testprj-pocket-main-lambda:dev"
+          Fn::Sub: "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/dev-testprj-pocket-main-lambda@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
       ImageConfig:
         Command:
           - "pocket.django.lambda_handlers.sqs_management_command_report_failures_handler"

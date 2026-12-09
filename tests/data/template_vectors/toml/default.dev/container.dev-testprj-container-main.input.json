@@ -14,10 +14,12 @@
   "rds_port": null,
   "rds_dbname": null,
   "use_rds": false,
+  "use_dsql": false,
   "dsql_endpoint": null,
   "dsql_region": null,
-  "use_dsql": false,
   "scheduler": null,
+  "origin_verify_sha256": "",
+  "image_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   "lambda_role": {
     "external": false,
     "cfn_properties": {
@@ -169,6 +171,7 @@
         "domain": "api.project.com",
         "create_records": true,
         "hosted_zone_id_override": null,
+        "origin_verify": false,
         "disable_execute_api_endpoint": true,
         "hosted_zone_id": "ZPROJECT"
       },
@@ -247,6 +250,9 @@
     "compute_type": "BUILD_GENERAL1_MEDIUM",
     "depot_project_id": null
   },
+  "origin_verify_function_name": "dev-testprj-pocket-origin-verify-main",
+  "origin_verify_log_group_name": "/aws/lambda/dev-testprj-pocket-origin-verify-main",
+  "use_origin_verify": false,
   "lambda_architecture": "x86_64",
   "allowed_sm_resources": [],
   "allowed_ssm_resources": [],

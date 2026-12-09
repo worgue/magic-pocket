@@ -1,6 +1,10 @@
 //! container の deploy の手順 (Python 版 `resources/container.py` の
 //! deploy_init / create / update)。
 //!
+//! image の切り替えは stack の更新に含める: template の `ImageUri` が ECR の `:<stage>` tag の
+//! image の digest を持ち、image・環境変数・role の権限が CloudFormation の 1 回の更新で入る
+//! (role → 環境変数 → image の順。更新が失敗すれば、image も前の digest へ戻る)。
+//!
 //! AWS の呼び出しは [`ContainerAws`] / [`LambdaApi`] / [`SecretStore`] の裏に置き、手順の
 //! 順序と分岐を fake でテストする。
 
@@ -32,13 +36,15 @@ pub trait ContainerAws {
     async fn update_stack(&self, stack: &StackTemplate) -> Result<()>;
     /// 外部 VPC の stack に、この project が使っていることを示すタグを付ける
     async fn add_consumer_tag(&self, region: &str, stack_arn: &str, slug: &str) -> Result<()>;
-    /// container の stack の template を描く (RDS / DSQL / VPC の実体を引く)
+    /// container の stack の template を描く (RDS / DSQL / VPC の実体と、ECR の `:<stage>`
+    /// tag の image の digest を引く)。digest は template の `ImageUri` に入れた値
+    /// (`sha256:` を除いた hex = Lambda の `CodeSha256`)。image が ECR に無ければ `None`
     async fn container_template(
         &self,
         ctx: &Context,
         c: &ContainerContext,
         sink: &mut dyn Sink,
-    ) -> Result<StackTemplate>;
+    ) -> Result<(StackTemplate, Option<String>)>;
     /// ECR repository の URI。無ければ `None`
     async fn repository_uri(&self, c: &ContainerContext) -> Result<Option<String>>;
     /// image の用意 (昇格なら tag の付け替え、そうでなければ build & push)
@@ -146,14 +152,17 @@ impl<A: ContainerAws, L: LambdaApi, S: SecretStore> ContainerDeploy<'_, A, L, S>
         let c = find(&ctx, container)?;
         self.require_origin_verify_secret(&ctx, c).await?;
         sink.print("Creating cloudformation stack for container ...");
-        let stack = self.aws.container_template(&ctx, c, sink).await?;
+        let (stack, _) = self.template_with_image(&ctx, c, sink).await?;
         self.show_acm_manual_request(c, &stack, sink).await?;
         self.aws.create_stack(&stack).await?;
         self.wait_stack(&stack).await
     }
 
-    /// 既にある container を更新する: image の差し替え → (template が変わっていれば)
-    /// stack の更新 → DEPLOY_HASH の同期
+    /// 既にある container を更新する: (template が変わっていれば) stack の更新 → image の
+    /// 照合と修復 → DEPLOY_HASH の同期。
+    ///
+    /// image は stack の更新で切り替わる (template の `ImageUri` が digest を持つ)。照合は、
+    /// stack の外で image が差し替えられた function を、ECR の今の image へ戻すためのもの
     pub async fn update(
         &self,
         ctx: &Context,
@@ -167,13 +176,53 @@ impl<A: ContainerAws, L: LambdaApi, S: SecretStore> ContainerDeploy<'_, A, L, S>
             .await?;
         let c = find(&ctx, container)?;
         self.require_origin_verify_secret(&ctx, c).await?;
-        let stack = self.aws.container_template(&ctx, c, sink).await?;
+        let (stack, image_hash) = self.template_with_image(&ctx, c, sink).await?;
         self.show_acm_manual_request(c, &stack, sink).await?;
+        let description = self.aws.describe_stack(&stack.region, &stack.name).await?;
+        if !template_synced(description.as_ref(), &stack)? {
+            self.aws.update_stack(&stack).await?;
+            self.wait_stack(&stack).await?;
+        }
+        self.repair_images(c, &image_hash, sink).await?;
+        lambda::sync_deploy_hash(self.lambda, sink, c, self.waits.lambda).await
+    }
+
+    /// template と、その `ImageUri` に入れた image の digest。image が ECR に無ければ止める
+    /// (tag の `ImageUri` の template を deploy しない)
+    async fn template_with_image(
+        &self,
+        ctx: &Context,
+        c: &ContainerContext,
+        sink: &mut dyn Sink,
+    ) -> Result<(StackTemplate, String)> {
+        let (stack, image_hash) = self.aws.container_template(ctx, c, sink).await?;
+        let image_hash = image_hash.with_context(|| {
+            format!(
+                "image :{} が ECR repository '{}' に見つかりません。\
+                 container '{}' の stack を deploy できません。",
+                c.stage, c.ecr_name, c.name
+            )
+        })?;
+        Ok((stack, image_hash))
+    }
+
+    /// ECR の今の image で動いていない function の image を差し替える
+    async fn repair_images(
+        &self,
+        c: &ContainerContext,
+        image_hash: &str,
+        sink: &mut dyn Sink,
+    ) -> Result<()> {
+        let mut repaired = Vec::new();
         let mut image_uri = None;
         for (key, handler) in c.handlers.iter() {
             let name = &handler.function_name;
-            if lambda::status(self.lambda, name).await? == ResourceStatus::NoExist {
+            let state = self.lambda.state(name).await?;
+            if state.last_update_status.is_none() {
                 sink.print(&format!("function {key} was not found and skipped."));
+                continue;
+            }
+            if state.code_sha256.as_deref() == Some(image_hash) {
                 continue;
             }
             if image_uri.is_none() {
@@ -181,20 +230,16 @@ impl<A: ContainerAws, L: LambdaApi, S: SecretStore> ContainerDeploy<'_, A, L, S>
                     self.aws.repository_uri(c).await?.with_context(|| {
                         format!("ECR repository '{}' が存在しません。", c.ecr_name)
                     })?;
-                image_uri = Some(format!("{uri}:{}", c.stage));
+                image_uri = Some(format!("{uri}@sha256:{image_hash}"));
             }
             let uri = image_uri.as_deref().unwrap_or_default();
             lambda::update_code(self.lambda, sink, name, uri).await?;
+            repaired.push(name);
         }
-        for (_, handler) in c.handlers.iter() {
-            lambda::wait_update(self.lambda, &handler.function_name, self.waits.lambda).await?;
+        for name in repaired {
+            lambda::wait_update(self.lambda, name, self.waits.lambda).await?;
         }
-        let description = self.aws.describe_stack(&stack.region, &stack.name).await?;
-        if !template_synced(description.as_ref(), &stack)? {
-            self.aws.update_stack(&stack).await?;
-            self.wait_stack(&stack).await?;
-        }
-        lambda::sync_deploy_hash(self.lambda, sink, c, self.waits.lambda).await
+        Ok(())
     }
 
     /// authorizer を付ける handler があるのに origin verify の secret が store に無ければ
@@ -374,11 +419,14 @@ impl ContainerAws for AwsContainer<'_> {
         ctx: &Context,
         c: &ContainerContext,
         sink: &mut dyn Sink,
-    ) -> Result<StackTemplate> {
+    ) -> Result<(StackTemplate, Option<String>)> {
         // 待機や secret の用意の後に呼ばれるので、毎回 AWS から引き直す
-        crate::status::aws::AwsEvaluator::new(ctx, self.build.sdk.clone())
-            .container_template(c, sink)
-            .await
+        let mut evaluator = crate::status::aws::AwsEvaluator::new(ctx, self.build.sdk.clone());
+        let image_hash = evaluator.image_hash(c).await?;
+        let stack = evaluator
+            .container_template_for_image(c, image_hash.as_deref(), sink)
+            .await?;
+        Ok((stack, image_hash))
     }
 
     async fn repository_uri(&self, c: &ContainerContext) -> Result<Option<String>> {
@@ -420,13 +468,33 @@ mod tests {
         repository: Option<String>,
         /// 在る function の名前
         functions: BTreeSet<String>,
+        /// function 名 → 動いている image の digest (`CodeSha256`)
+        code: RefCell<BTreeMap<String, String>>,
+        /// true なら `:<stage>` の image が ECR に無い
+        no_image: bool,
+        /// true なら、stack の更新が全 function の image を template の digest に切り替える
+        stack_updates_code: bool,
+        /// true なら、stack の更新が失敗して rollback する
+        stack_rolls_back: bool,
+        /// 次の describe の後に移る stack の状態 (stack 名, 状態)
+        next_status: RefCell<Option<(String, String)>>,
         env: RefCell<BTreeMap<String, BTreeMap<String, String>>>,
         /// true なら、書いた managed secret を覚えて読み戻せる (pocket_key → 値)
         keep_secrets: bool,
         secrets: RefCell<BTreeMap<String, ManagedSecrets>>,
     }
 
+    /// ECR の `:<stage>` の image の digest (hex)
+    const IMAGE: &str = "newdigest";
+
     impl Fake {
+        fn with_code(self, name: &str, code_sha256: &str) -> Self {
+            self.code
+                .borrow_mut()
+                .insert(name.to_string(), code_sha256.to_string());
+            self
+        }
+
         fn call(&self, text: String) {
             self.calls.borrow_mut().push(text);
         }
@@ -465,7 +533,12 @@ mod tests {
             _region: &str,
             name: &str,
         ) -> Result<Option<StackDescription>> {
-            Ok(self.stacks.borrow().get(name).cloned())
+            let description = self.stacks.borrow().get(name).cloned();
+            if let Some((stack, status)) = self.next_status.take() {
+                let mut stacks = self.stacks.borrow_mut();
+                stacks.get_mut(&stack).expect("stack").status = status;
+            }
+            Ok(description)
         }
 
         async fn stack_resources(&self, _region: &str, _name: &str) -> Result<Vec<StackResource>> {
@@ -490,6 +563,19 @@ mod tests {
 
         async fn update_stack(&self, stack: &StackTemplate) -> Result<()> {
             self.call(format!("update_stack {}", stack.name));
+            if self.stack_rolls_back {
+                // 実 AWS と同じく、更新中を経て rollback に移る
+                let mut stacks = self.stacks.borrow_mut();
+                let description = stacks.get_mut(&stack.name).expect("stack");
+                description.status = "UPDATE_IN_PROGRESS".to_string();
+                let rolled_back = "UPDATE_ROLLBACK_COMPLETE".to_string();
+                *self.next_status.borrow_mut() = Some((stack.name.clone(), rolled_back));
+            } else if self.stack_updates_code {
+                let mut code = self.code.borrow_mut();
+                for name in &self.functions {
+                    code.insert(name.clone(), IMAGE.to_string());
+                }
+            }
             Ok(())
         }
 
@@ -503,9 +589,10 @@ mod tests {
             _ctx: &Context,
             c: &ContainerContext,
             _sink: &mut dyn Sink,
-        ) -> Result<StackTemplate> {
+        ) -> Result<(StackTemplate, Option<String>)> {
             self.call("container_template".to_string());
-            Ok(self.template(c))
+            let image_hash = (!self.no_image).then(|| IMAGE.to_string());
+            Ok((self.template(c), image_hash))
         }
 
         async fn repository_uri(&self, _c: &ContainerContext) -> Result<Option<String>> {
@@ -525,7 +612,7 @@ mod tests {
                     .functions
                     .contains(name)
                     .then(|| "Successful".to_string()),
-                code_sha256: None,
+                code_sha256: self.code.borrow().get(name).cloned(),
             })
         }
 
@@ -535,6 +622,10 @@ mod tests {
             image_uri: &str,
         ) -> std::result::Result<UpdatedFunction, UpdateCodeError> {
             self.call(format!("update_code {name} {image_uri}"));
+            let (_, digest) = image_uri.split_once("@sha256:").expect("digest の URI");
+            self.code
+                .borrow_mut()
+                .insert(name.to_string(), digest.to_string());
             Ok(UpdatedFunction::default())
         }
 
@@ -829,8 +920,10 @@ routes = [{ is_default = true, type = "lambda", handler = "main.wsgi" }]
             .contains(&format!("create_stack {STACK}")));
     }
 
+    /// template が変わっていれば stack を更新し、image は stack の更新で切り替わる
+    /// (stack の前に `update_function_code` を呼ばない)
     #[tokio::test]
-    async fn test_update_skips_missing_functions_and_updates_stale_stack() {
+    async fn test_update_switches_image_by_stack_update() {
         let ctx = context_from_toml(&toml(""), "prod");
         let c = main(&ctx);
         let wsgi = c.handlers.get("wsgi").unwrap().function_name.clone();
@@ -838,8 +931,10 @@ routes = [{ is_default = true, type = "lambda", handler = "main.wsgi" }]
             repository: Some("123.dkr.ecr/repo".to_string()),
             functions: BTreeSet::from([wsgi.clone()]),
             template_body: "Resources: {}\n".to_string(),
+            stack_updates_code: true,
             ..Default::default()
         }
+        .with_code(&wsgi, "olddigest")
         .with_stack(STACK, "UPDATE_COMPLETE", &[(TEMPLATE_HASH_TAG, "stale")]);
         let mut sink = Recorder::default();
         deploy(&fake)
@@ -851,7 +946,6 @@ routes = [{ is_default = true, type = "lambda", handler = "main.wsgi" }]
             vec![
                 format!("update_secrets {SECRETS}"),
                 "container_template".to_string(),
-                format!("update_code {wsgi} 123.dkr.ecr/repo:prod"),
                 format!("update_stack {STACK}"),
                 format!("update_environment {wsgi} DEPLOY_HASH=new"),
             ]
@@ -859,6 +953,149 @@ routes = [{ is_default = true, type = "lambda", handler = "main.wsgi" }]
         assert!(sink
             .texts(Style::Plain)
             .contains(&"function worker was not found and skipped."));
+    }
+
+    /// template が同じでも、ECR の今の image で動いていない function だけ image を差し替える
+    /// (stack の外で差し替えられた image の修復)
+    #[tokio::test]
+    async fn test_update_repairs_only_functions_running_another_image() {
+        let ctx = context_from_toml(&toml(""), "prod");
+        let c = main(&ctx);
+        let wsgi = c.handlers.get("wsgi").unwrap().function_name.clone();
+        let worker = c.handlers.get("worker").unwrap().function_name.clone();
+        let fake = Fake {
+            repository: Some("123.dkr.ecr/repo".to_string()),
+            functions: BTreeSet::from([wsgi.clone(), worker.clone()]),
+            template_body: "Resources: {}\n".to_string(),
+            ..Default::default()
+        }
+        .with_code(&wsgi, "olddigest")
+        .with_code(&worker, IMAGE);
+        let hash = fake.template(c).template_hash();
+        let fake = fake.with_stack(STACK, "UPDATE_COMPLETE", &[(TEMPLATE_HASH_TAG, &hash)]);
+        for name in [&wsgi, &worker] {
+            let env = BTreeMap::from([("DEPLOY_HASH".to_string(), "new".to_string())]);
+            fake.env.borrow_mut().insert(name.clone(), env);
+        }
+        deploy(&fake)
+            .update(&ctx, "main", &mut Recorder::default(), || Ok(ctx.clone()))
+            .await
+            .unwrap();
+        assert_eq!(
+            *fake.calls.borrow(),
+            vec![
+                format!("update_secrets {SECRETS}"),
+                "container_template".to_string(),
+                format!("update_code {wsgi} 123.dkr.ecr/repo@sha256:{IMAGE}"),
+            ]
+        );
+        assert_eq!(fake.code.borrow()[&wsgi], IMAGE);
+    }
+
+    /// stack を更新しても function が別の image のままなら、stack の更新の後に差し替える
+    #[tokio::test]
+    async fn test_update_repairs_image_after_stack_update() {
+        let ctx = context_from_toml(&toml(""), "prod");
+        let c = main(&ctx);
+        let wsgi = c.handlers.get("wsgi").unwrap().function_name.clone();
+        let fake = Fake {
+            repository: Some("123.dkr.ecr/repo".to_string()),
+            functions: BTreeSet::from([wsgi.clone()]),
+            template_body: "Resources: {}\n".to_string(),
+            ..Default::default()
+        }
+        .with_code(&wsgi, "olddigest")
+        .with_stack(STACK, "UPDATE_COMPLETE", &[(TEMPLATE_HASH_TAG, "stale")]);
+        deploy(&fake)
+            .update(&ctx, "main", &mut Recorder::default(), || Ok(ctx.clone()))
+            .await
+            .unwrap();
+        assert_eq!(
+            *fake.calls.borrow(),
+            vec![
+                format!("update_secrets {SECRETS}"),
+                "container_template".to_string(),
+                format!("update_stack {STACK}"),
+                format!("update_code {wsgi} 123.dkr.ecr/repo@sha256:{IMAGE}"),
+                format!("update_environment {wsgi} DEPLOY_HASH=new"),
+            ]
+        );
+    }
+
+    /// stack の更新が rollback したら、エラーで止まり、Lambda に直接は触れない
+    /// (image は CloudFormation が前の digest へ戻す)
+    #[tokio::test]
+    async fn test_update_stops_when_stack_rolls_back() {
+        let ctx = context_from_toml(&toml(""), "prod");
+        let c = main(&ctx);
+        let wsgi = c.handlers.get("wsgi").unwrap().function_name.clone();
+        let fake = Fake {
+            repository: Some("123.dkr.ecr/repo".to_string()),
+            functions: BTreeSet::from([wsgi.clone()]),
+            template_body: "Resources: {}\n".to_string(),
+            stack_rolls_back: true,
+            ..Default::default()
+        }
+        .with_code(&wsgi, "olddigest")
+        .with_stack(STACK, "UPDATE_COMPLETE", &[(TEMPLATE_HASH_TAG, "stale")]);
+        let error = deploy(&fake)
+            .update(&ctx, "main", &mut Recorder::default(), || Ok(ctx.clone()))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("rolled back"), "{error}");
+        assert_eq!(
+            *fake.calls.borrow(),
+            vec![
+                format!("update_secrets {SECRETS}"),
+                "container_template".to_string(),
+                format!("update_stack {STACK}"),
+            ]
+        );
+        assert_eq!(fake.code.borrow()[&wsgi], "olddigest");
+    }
+
+    /// `:<stage>` の image が ECR に無ければ、stack にも Lambda にも書かずに止まる
+    /// (tag の `ImageUri` の template を deploy しない)
+    #[tokio::test]
+    async fn test_create_and_update_stop_without_image() {
+        let ctx = context_from_toml(&toml(""), "prod");
+        let wsgi = main(&ctx)
+            .handlers
+            .get("wsgi")
+            .unwrap()
+            .function_name
+            .clone();
+        let fake = Fake {
+            no_image: true,
+            ..Default::default()
+        };
+        let error = deploy(&fake)
+            .create(&ctx, "main", &mut Recorder::default(), || Ok(ctx.clone()))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("image :prod"), "{error}");
+        let fake_update = Fake {
+            no_image: true,
+            repository: Some("123.dkr.ecr/repo".to_string()),
+            functions: BTreeSet::from([wsgi.clone()]),
+            ..Default::default()
+        }
+        .with_code(&wsgi, "olddigest")
+        .with_stack(STACK, "UPDATE_COMPLETE", &[(TEMPLATE_HASH_TAG, "stale")]);
+        let error = deploy(&fake_update)
+            .update(&ctx, "main", &mut Recorder::default(), || Ok(ctx.clone()))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("image :prod"), "{error}");
+        for calls in [fake.calls.borrow(), fake_update.calls.borrow()] {
+            assert_eq!(
+                *calls,
+                vec![
+                    format!("update_secrets {SECRETS}"),
+                    "container_template".to_string()
+                ]
+            );
+        }
     }
 
     #[tokio::test]

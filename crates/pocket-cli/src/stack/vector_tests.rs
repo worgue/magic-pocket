@@ -150,6 +150,7 @@ fn build_stacks(ctx: &Context, external: &Json) -> Stacks {
                 .as_ref()
                 .and_then(|v| stack_output(external, &vpc::stack_name(v))),
             origin_verify_sha256: origin_verify_sha256(secrets),
+            image_digest: opt_string(&external["image_digest"]),
         };
         let stack = container::container_stack(
             c,

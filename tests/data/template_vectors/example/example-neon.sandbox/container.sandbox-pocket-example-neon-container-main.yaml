@@ -26,7 +26,7 @@ Resources:
       Role: {"Fn::GetAtt": "LambdaRole.Arn"}
       Code:
         ImageUri:
-          Fn::Sub: "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/sandbox-pocket-example-neon-pocket-main-lambda:sandbox"
+          Fn::Sub: "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/sandbox-pocket-example-neon-pocket-main-lambda@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
       ImageConfig:
         Command:
           - "pocket.django.lambda_handlers.wsgi_handler"
@@ -48,7 +48,7 @@ Resources:
       Role: {"Fn::GetAtt": "LambdaRole.Arn"}
       Code:
         ImageUri:
-          Fn::Sub: "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/sandbox-pocket-example-neon-pocket-main-lambda:sandbox"
+          Fn::Sub: "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/sandbox-pocket-example-neon-pocket-main-lambda@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
       ImageConfig:
         Command:
           - "pocket.django.lambda_handlers.management_command_handler"

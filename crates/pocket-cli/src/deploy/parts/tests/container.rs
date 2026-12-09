@@ -814,11 +814,17 @@ impl Lambda {
                     not_found(),
                 ));
             }
+            // digest の URI の image だけが、その digest を CodeSha256 に持つ
+            let (image_uri, _) = &lambda.functions.lock().unwrap()[name];
+            let code_sha256 = match image_uri.split_once("@sha256:") {
+                Some((_, hex)) => hex.to_string(),
+                None => "sha".to_string(),
+            };
             let configuration = FunctionConfiguration::builder()
                 .function_name(name)
                 .state(State::Active)
                 .last_update_status(LastUpdateStatus::Successful)
-                .code_sha256("sha")
+                .code_sha256(code_sha256)
                 .build();
             MockResponse::Output(
                 GetFunctionOutput::builder()
@@ -883,7 +889,7 @@ impl Lambda {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn test_container_update_replaces_image_and_syncs_deploy_hash() {
+async fn test_container_update_repairs_image_and_syncs_deploy_hash() {
     let body = "[container.main]\ndockerfile_path = \"Dockerfile\"\n\n\
                 [container.main.handlers.wsgi]\ncommand = \"app.wsgi\"\n\n\
                 [container.main.handlers.worker]\ncommand = \"app.worker\"\n";
@@ -912,6 +918,15 @@ async fn test_container_update_replaces_image_and_syncs_deploy_hash() {
     let stack = "prod-lambdaprj-container-main";
     cfn.put(stack, "CREATE_COMPLETE", &template_hash(&cli).await, &[]);
 
+    // template の ImageUri は、ECR の `:prod` の image の digest を持つ (tag ではない)
+    let target = ["--stage", "prod", "--container", "main"];
+    let template = ok(&cli, &[&["container-template"], &target[..]].concat()).await;
+    let image = format!("/{}@{}\"", container.ecr_name, digest("manifest of prod"));
+    assert_eq!(template.stdout.matches(&image).count(), 2, "{image}");
+    assert!(!template
+        .stdout
+        .contains(&format!("{}:prod", container.ecr_name)));
+
     let args = ["container-update", "--stage", "prod", "--container", "main"];
     let out = ok(&cli, &args).await;
     assert!(
@@ -926,7 +941,8 @@ async fn test_container_update_replaces_image_and_syncs_deploy_hash() {
     assert!(out.stderr.contains(synced), "{}", out.stderr);
     assert_eq!(cfn.writes(), Vec::<String>::new());
     let (image, env) = lambda.get(&wsgi);
-    assert_eq!(image, format!("{uri}:prod"));
+    // stack の外で差し替えられた image は、ECR の `:prod` の image の digest へ戻す
+    assert_eq!(image, format!("{uri}@{}", digest("manifest of prod")));
     let expected = [("DEPLOY_HASH", "newhash"), ("KEEP", "1")];
     let expected = expected.iter().map(|(k, v)| (k.to_string(), v.to_string()));
     assert_eq!(env, expected.collect());
@@ -938,8 +954,9 @@ async fn test_container_update_replaces_image_and_syncs_deploy_hash() {
         ]
     );
 
-    // 揃っていれば環境変数は触らない
+    // 揃っていれば image も環境変数も触らない
     let out = ok(&cli, &args).await;
+    assert_eq!(lambda.writes().len(), 2, "{:?}", lambda.writes());
     assert!(
         !out.stderr.contains("DEPLOY_HASH を同期します"),
         "{}",

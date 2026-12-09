@@ -40,6 +40,10 @@ pub struct ContainerInputs {
     /// origin verify の secret の sha256 (hex)。authorizer を付ける handler が無い
     /// container では使わない
     pub origin_verify_sha256: String,
+    /// ECR の `:<stage>` tag の image の digest (`sha256:<hex>`)。Lambda の `ImageUri` に
+    /// 入れ、image の切り替えを stack の更新に含める。image が ECR に無ければ `None`
+    /// (tag の `ImageUri` で描く。status と template の表示用で、deploy はしない)
+    pub image_digest: Option<String>,
 }
 
 /// container stack。`rds` / `dsql` / `scheduler` は Context の該当部分
@@ -91,6 +95,7 @@ pub fn container_stack(
         "origin_verify_sha256".into(),
         json!(inputs.origin_verify_sha256),
     );
+    extra.insert("image_digest".into(), json!(inputs.image_digest));
     extra.insert(
         "lambda_role".into(),
         lambda_role(ctx, rds, dsql).template_input("LambdaRole"),

@@ -26,6 +26,7 @@
   "stack_external": {
     "dsql_identifier": null,
     "efs_filesystem_id": null,
+    "image_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     "inbound_bindings": {},
     "inbound_domain_hosted_zone_ids": {},
     "rds": null,
@@ -65,7 +66,7 @@
       "name": "sandbox-pocket-example-neon-container-main",
       "region": "ap-southeast-1",
       "tags": [],
-      "template_hash": "10718bacb73e0d19"
+      "template_hash": "bc7c3aae36c756d2"
     },
     {
       "capabilities": [],

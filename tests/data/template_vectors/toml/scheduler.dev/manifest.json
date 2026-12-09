@@ -26,6 +26,7 @@
   "stack_external": {
     "dsql_identifier": null,
     "efs_filesystem_id": null,
+    "image_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     "inbound_bindings": {},
     "inbound_domain_hosted_zone_ids": {},
     "rds": null,
@@ -48,7 +49,7 @@
       "name": "dev-testprj-container-main",
       "region": "ap-southeast-1",
       "tags": [],
-      "template_hash": "657874561836788d"
+      "template_hash": "9802e27a75cbc31c"
     }
   ],
   "stage": "dev"

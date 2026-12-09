@@ -406,24 +406,46 @@ impl<'a> AwsEvaluator<'a> {
         let name = container::stack_name(c);
         let description = self.describe(&c.region, &name).await?;
         let mut stack = cfn_status(description.as_ref())?;
+        // template の描画と image の照合で、同じ 1 回の照会の digest を使う
+        let mut image_hash = None;
         if stack == ResourceStatus::Completed {
-            let template = self.container_template(c, sink).await?;
+            let hash = self.image_hash(c).await?;
+            let template = self
+                .container_template_for_image(c, hash.as_deref(), sink)
+                .await?;
             stack = stack_status(description.as_ref(), &template)?;
+            image_hash = Some(hash);
         }
         if let Some(status) = container_status::status_before_image(&handler_statuses, stack) {
             return Ok(status);
         }
-        let image_hash = self.image_hash(c).await?;
+        let image_hash = match image_hash {
+            Some(hash) => hash,
+            None => self.image_hash(c).await?,
+        };
         Ok(container_status::image_status(
             &handlers,
             image_hash.as_deref(),
         ))
     }
 
-    /// container の template (RDS / DSQL / VPC の実体と origin verify の secret を引いて描く)
+    /// container の template (ECR の今の image の digest を引いて描く)
     pub(crate) async fn container_template(
         &mut self,
         c: &ContainerContext,
+        sink: &mut dyn Sink,
+    ) -> Result<StackTemplate> {
+        let image_hash = self.image_hash(c).await?;
+        self.container_template_for_image(c, image_hash.as_deref(), sink)
+            .await
+    }
+
+    /// container の template (RDS / DSQL / VPC の実体と origin verify の secret を引いて描く)。
+    /// `image_hash` は [`Self::image_hash`] の結果 (`None` なら `ImageUri` を tag で描く)
+    pub(crate) async fn container_template_for_image(
+        &mut self,
+        c: &ContainerContext,
+        image_hash: Option<&str>,
         sink: &mut dyn Sink,
     ) -> Result<StackTemplate> {
         let origin_verify_sha256 = self.origin_verify_sha256(c, sink).await?;
@@ -448,6 +470,7 @@ impl<'a> AwsEvaluator<'a> {
             dsql_identifier,
             vpc_output,
             origin_verify_sha256,
+            image_digest: image_hash.map(|hash| format!("sha256:{hash}")),
         };
         container::container_stack(
             c,

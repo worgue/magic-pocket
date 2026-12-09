@@ -48,7 +48,11 @@ Resources:
       Role: {{ lambda_role.arn | tojson }}
       Code:
         ImageUri:
+          # {% if image_digest %}
+          Fn::Sub: "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/{{ ecr_name }}@{{ image_digest }}"
+          # {% else %}
           Fn::Sub: "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/{{ ecr_name }}:{{ stage }}"
+          # {% endif %}
       ImageConfig:
         Command:
           - "{{ handler.command }}"

@@ -352,7 +352,7 @@ pub async fn run(cli: &CliEnv, part: DeployPart, sink: &mut dyn Sink) -> Result<
         DeployPart::ContainerTemplate { stage, container } => {
             let (ctx, toml_dir) = load_context(cli, &stage)?;
             let env = Env::new(cli, &sdk, &ctx, &toml_dir).await?;
-            let stack = env
+            let (stack, _) = env
                 .aws()
                 .container_template(&ctx, find(&ctx, &container)?, sink)
                 .await?;
