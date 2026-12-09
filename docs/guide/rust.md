@@ -56,7 +56,7 @@ async fn main() -> Result<(), lambda_http::Error> {
 
 ## set_envs()
 
-`set_envs()` は、Secrets Manager / SSM からシークレットを取得し、CloudFormation Output から API Gateway のホスト情報を取得して、すべて環境変数にセットします。セットされる環境変数の一覧は「[実行環境](runtime.md#セットされる環境変数)」を参照してください。
+`set_envs()` は、Secrets Manager / SSM からシークレットを取得し、CloudFormation Output から API Gateway のホスト情報を取得して、すべて環境変数にセットします。セットされる環境変数の一覧は「[実行環境](runtime.md#env-vars)」を参照してください。
 
 | 関数 | 説明 |
 |------|------|
@@ -224,7 +224,7 @@ DATABASE_URL = { type = "rds_database_url" }
 
 RDS のマスターパスワードは自動ローテーションされるため、`DATABASE_URL` は
 deploy 時ではなく `set_envs()` 呼び出し時に認証情報から構築されます。詳細は
-「[実行環境](runtime.md#セットされる環境変数)」を参照してください。
+「[実行環境](runtime.md#env-vars)」を参照してください。
 
 ---
 

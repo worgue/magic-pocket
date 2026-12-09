@@ -198,7 +198,7 @@ AWS には読み取りだけで接続し、何も書き込みません。削除�
 - VPC・DSQL cluster・CloudFront や inbound の stack・0.29.0 より前の形式の container stack（`<stage>-<project>-container`）は見ません。
 - 調べる権限が無いときは「確認できませんでした」の警告を出して続けます（status / deploy は失敗しません）。stack の一覧（`cloudformation:ListStacks`）は deployer の権限に含まれますが、`rds:DescribeDBClusters` と `backup:ListBackupPlans` は、`[rds]` / `[dsql]` の宣言が無い project の `pocket permissions list` には出ません。警告に出た Action を deployer に足して再実行すると確認できます。
 
-警告が出たときの対処は[リソースの撤去手順](#リソースの撤去手順)を参照してください。
+警告が出たときの対処は[リソースの撤去手順](#resource-removal)を参照してください。
 
 ### pocket destroy
 
@@ -245,7 +245,7 @@ pocket destroy --stage=dev
 - 途中で止まったときは、同じコマンドを再実行すると続きから進みます（削除中の stack は完了を待つだけで、削除の指示を出し直しません）
 - 受信口（`[inbound.*]`）は、受信を止めてデプロイしてから 36 時間が過ぎ、queue に滞留が無いときだけ削除します。条件を満たさないと、そこで止まります（[メール受信](../inbound.md)）
 
-### リソースの撤去手順
+### リソースの撤去手順 {#resource-removal}
 
 `pocket.toml` の宣言を消しても、既存リソースは削除されません。deploy / destroy は
 現在の宣言を対象にするため、宣言を先に消すと削除対象にも載らなくなり、課金が続きます。

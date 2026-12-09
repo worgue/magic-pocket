@@ -154,7 +154,7 @@ vars().update(get_email_backend())
 
 ## 環境変数の登録 (set_envs)
 
-`set_envs()` は、AWSリソースから取得した情報を環境変数に登録します。セットされる環境変数の一覧は「[実行環境](runtime.md#セットされる環境変数)」を参照してください。
+`set_envs()` は、AWSリソースから取得した情報を環境変数に登録します。セットされる環境変数の一覧は「[実行環境](runtime.md#env-vars)」を参照してください。
 
 ```python
 from pocket.django.runtime import set_envs

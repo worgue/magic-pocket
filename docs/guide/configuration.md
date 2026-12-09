@@ -882,7 +882,7 @@ slot として使われます。
     版識別にそのまま使えます。`envs` に `DEPLOY_HASH` を明示した場合はそちらが優先されます。
     build once（`pocket build` → promote）では「版 = image」なので、image に焼いた
     hash を優先し env は fallback にする設計も有効です。
-| `use_vpc` | bool \| None | None | VPC利用の制御（[use_vpc](#use_vpccontainer--rds) 参照） |
+| `use_vpc` | bool \| None | None | VPC利用の制御（[use_vpc](#use_vpccontainer-rds) 参照） |
 | `ecr_name` | str \| None | None | ECRリポジトリ名の上書き。省略時は `{stage}-{project}-{namespace}-{name}-lambda` |
 | `build` | str \| dict | `"codebuild"` | コンテナイメージのビルドバックエンド（下記参照） |
 | `permissions_boundary` | str \| None | None | Lambda 実行ロール / CodeBuild ロールに適用する IAM Permissions Boundary の ARN（[IAM 権限](../permissions/aws.md) 参照） |
@@ -1714,7 +1714,7 @@ assets/managed/
     managed_assets は S3 の `pocket_managed/` プレフィックスに配置されるため、SPA の `build` / `upload_dir` アップロードとは独立しています。`--delete` による意図しない削除の心配はありません。
 
 !!! note "Django のみ（CloudFront なし）の場合"
-    CloudFront を使用しない構成では、同じディレクトリ形式で Django view から配信できます（[Django連携 - ステージ別ファイル配信](django.md#ステージ別ファイル配信-managed_assets) を参照）。
+    CloudFront を使用しない構成では、同じディレクトリ形式で Django view から配信できます（[Django連携 - ステージ別ファイル配信](django.md#managed_assets) を参照）。
 
 ### waf
 
@@ -1960,7 +1960,7 @@ ratelimit-1: 1000 req / 300 秒, path=(全リクエスト), action=block
 
 `pocket.toml` に `[cloudfront.<name>.waf]` block を 1 つでも書くと、
 `wafv2:*` が `pocket permissions list` の出力に追加されます
-([AWS 権限](../permissions/aws.md#cloudfront-wafcloudfrontnamewaf-使用時) を
+([AWS 権限](../permissions/aws.md#cloudfront-wafcloudfrontnamewaf) を
 参照)。
 
 #### WAF を外す

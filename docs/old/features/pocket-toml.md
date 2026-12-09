@@ -225,7 +225,7 @@ redirect_from = [{ domain = "example.com" }]
 
 `origin_path_format`: str = "/{stage}"
 !!! note "Changed in 0.2.0"
-    デフォルト値が変更されました。[Changelog](../changelog.md)を参照してください。
+    デフォルト値が変更されました。[Changelog](../../changelog.md)を参照してください。
 :    オリジンパスのフォーマットを指定します。外部から見える値ではありません。値を設定する場合は、"/"から始まる必要があります。
 
 `redirect_from`: list[str]
@@ -287,6 +287,7 @@ keyは、`CACHES`のkeyを指定し、valueには辞書形式データ（[`Djang
 default = { store = "locmem" }
 ```
 
+#### DjangoCache
 `store`: Literal["locmem"]
 :   **(required)** キャッシュの種類を指定します。
 

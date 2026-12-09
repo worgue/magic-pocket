@@ -24,12 +24,12 @@ CloudFormation が Lambda 関数の環境変数として自動設定するため
 各フレームワークのユーティリティ関数（Django の `set_envs()` や Rust の `set_envs()`）は、この変数の有無でローカル環境と Lambda 環境を判別します。`POCKET_STAGE` が未設定の場合、AWS リソースへのアクセスはスキップされます。
 
 !!! note "デプロイ対象指定とは別物です"
-    `pocket` コマンドの `--stage` オプションのデフォルト値は `POCKET_DEPLOY_STAGE` 環境変数から読まれます（[CLI](cli.md#pocket_deploy_stage-環境変数) を参照）。
+    `pocket` コマンドの `--stage` オプションのデフォルト値は `POCKET_DEPLOY_STAGE` 環境変数から読まれます（[CLI](cli.md#pocket_deploy_stage) を参照）。
     `POCKET_STAGE` をローカルで設定すると、ローカル実行プロセスが「自分は Lambda 上のそのステージで動いている」と誤解する原因になります。デプロイ対象を環境変数で指定したい場合は `POCKET_DEPLOY_STAGE` を使ってください。
 
 ---
 
-## セットされる環境変数
+## セットされる環境変数 {#env-vars}
 
 `set_envs()` は、Django・Rust いずれの実装でも、以下の環境変数をセットします。
 
