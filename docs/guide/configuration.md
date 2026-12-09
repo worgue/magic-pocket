@@ -2071,10 +2071,16 @@ apigateway = { allow_direct = true }
 
 #### client IP (middleware)
 
-viewer の IP を使う（rate limit・ログイン試行の制限・アクセスログ等）なら、同梱の middleware を
-入れます。**入れなくても直接の request は通りませんが、client IP は CloudFront のエッジの IP に
-なります**（`requestContext.sourceIp` は CloudFront のエッジの IP で、`X-Forwarded-For` の左端は
-viewer が詐称できます）。
+CloudFront が付ける viewer の IP（`X-Pocket-Viewer-Ip`）を client IP として使う（rate limit・
+ログイン試行の制限・アクセスログ等）なら、同梱の middleware を入れます。**入れなくても直接の
+request は通りません**。
+
+middleware が無いとき、client IP（Django の `REMOTE_ADDR`）は API Gateway が渡す
+`requestContext.http.sourceIp` のままです。実測（2026-12。ap-northeast-1 と ap-southeast-1）では、
+CloudFront 経由の request の `sourceIp` は viewer の IP でした（viewer が `X-Forwarded-For` を
+付けて送っても変わりません）。ただし AWS の文書はこの値を「API Gateway に直接つないだ TCP 接続の
+送信元」と説明していて、CloudFront 経由で viewer の IP になることは保証されていません。IP を制限や
+記録の根拠に使うなら、middleware を入れてください（入れ忘れを知らせる検査はありません）。
 
 Django は `MIDDLEWARE` の**先頭**に足します（`REMOTE_ADDR` を読む django-axes / DRF throttling /
 ratelimit / access log より前に走らせるため）。
@@ -2095,15 +2101,6 @@ MIDDLEWARE = [
 
 viewer の IP を読むのは middleware だけです（Lambda の入口は読みません）。secret header を
 確かめていない request の `X-Pocket-Viewer-Ip` は使いません。
-
-!!! note "入れ忘れは Django の system check が警告します (`pocket.W001`)"
-    secret の env があるのに `MIDDLEWARE` に `OriginVerifyMiddleware` が無いと、Django の
-    system check が警告 `pocket.W001` を出します。出るのは secret の env がある所、つまり Lambda の
-    中で動く management command（`pocket django manage` や deploy 後の migrate の出力と log）と、
-    `POCKET_STAGE` を付けて手元で動かした `manage.py check` です（deploy 中に手元で動く
-    collectstatic では出ません）。警告なので deploy は止まりません。client IP を使わない・
-    `allow_direct = true` の handler で middleware を入れられないときは、
-    `SILENCED_SYSTEM_CHECKS = ["pocket.W001"]` で消せます。
 
 #### secret を作り直すとき (rotation)
 

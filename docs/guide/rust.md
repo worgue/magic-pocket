@@ -73,10 +73,11 @@ async fn main() -> Result<(), lambda_http::Error> {
 CloudFront の lambda route に Rust container の handler を載せると、
 [origin verify](configuration.md#origin-verify) が有効になります（設定は要りません）。
 execute-api への直接の request は API Gateway の authorizer が拒否するので、middleware が
-無くても直接の request は通りません。**viewer の IP を使うなら**、feature `axum` を有効にして
-同梱の middleware を Router に組み込みます（Django 版 `OriginVerifyMiddleware` の axum 版。
-入れないと、client IP は CloudFront のエッジの IP になります。Django と違い、入れ忘れを
-警告する検査はありません）。
+無くても直接の request は通りません。**CloudFront が付ける viewer の IP を使うなら**、feature `axum` を
+有効にして同梱の middleware を Router に組み込みます（Django 版 `OriginVerifyMiddleware` の axum 版。
+入れないと `ClientIp` は入りません。middleware が無いときに API Gateway が渡す `sourceIp` の扱いは、
+[client IP (middleware)](configuration.md#client-ip-middleware) を参照してください。入れ忘れを知らせる
+検査はありません）。
 検証用 secret（`POCKET_ORIGIN_VERIFY_SECRET`）の runtime env 注入は `set_envs()` が
 cloudfront 設定から自動で行うため、利用者側の宣言は不要です。
 

@@ -1,9 +1,8 @@
 """pocket の Django system check。
 
-deploy_hash の検査は `get_storages()` が、origin verify の検査は `set_envs()` が
-登録する。`collectstatic` / `runserver` / `check` で実行され、`pocket django deploy` は
-Lambda の更新前に collectstatic を走らせるため、deploy 後に問題が表に出る前に
-ここで気づける。
+`get_storages()` が登録する。`collectstatic` / `runserver` / `check` で実行され、
+`pocket django deploy` は Lambda の更新前に collectstatic を走らせるため、
+deploy 後に問題が表に出る前にここで止まる。
 """
 
 import os
@@ -11,10 +10,6 @@ import urllib.parse
 
 from django.conf import settings
 from django.core import checks
-
-from .origin_verify import ORIGIN_VERIFY_SECRET_ENV
-
-ORIGIN_VERIFY_MIDDLEWARE = "pocket.django.origin_verify.OriginVerifyMiddleware"
 
 # deploy_hash route を使う staticfiles の route prefix (`/static/`)。
 # get_storages() が複数回呼ばれても check の登録は 1 回で済むよう、関数ではなく
@@ -25,36 +20,6 @@ _deploy_hash_static: dict[str, str] = {}
 def register_deploy_hash_static_check(route_prefix: str) -> None:
     _deploy_hash_static["prefix"] = route_prefix
     checks.register(check_deploy_hash_static_url, checks.Tags.staticfiles)
-
-
-def register_origin_verify_middleware_check() -> None:
-    """`set_envs()` が呼ぶ。同じ関数の登録は何度呼んでも 1 回ぶんになる。"""
-    checks.register(check_origin_verify_middleware)
-
-
-def check_origin_verify_middleware(app_configs=None, **kwargs) -> list[checks.Warning]:
-    """origin verify の secret があるのに middleware が無い設定を警告する。
-
-    secret の env は、CloudFront の lambda route に載せた handler の Lambda に入る。
-    直叩きは API Gateway の authorizer が拒否するが、viewer の IP を `REMOTE_ADDR` に
-    入れるのは middleware だけなので、無いと `REMOTE_ADDR` が CloudFront の IP の
-    ままになる。
-    """
-    if not os.environ.get(ORIGIN_VERIFY_SECRET_ENV):
-        return []
-    middleware = getattr(settings, "MIDDLEWARE", None) or []
-    if ORIGIN_VERIFY_MIDDLEWARE in middleware:
-        return []
-    return [
-        checks.Warning(
-            "CloudFront 経由の request の client IP (REMOTE_ADDR) が CloudFront の"
-            "エッジの IP のままです。viewer の IP を使うなら MIDDLEWARE の先頭に "
-            f"'{ORIGIN_VERIFY_MIDDLEWARE}' を足してください。client IP を使わない・"
-            "execute-api を直接受ける handler (allow_direct = true) なら、"
-            'SILENCED_SYSTEM_CHECKS = ["pocket.W001"] で消せます。',
-            id="pocket.W001",
-        )
-    ]
 
 
 def check_deploy_hash_static_url(app_configs=None, **kwargs) -> list[checks.Error]:

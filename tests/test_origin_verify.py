@@ -10,11 +10,7 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-from unittest.mock import patch
-
 import pytest
-from django.core import checks
 from pydantic import ValidationError
 
 from pocket import settings
@@ -22,8 +18,6 @@ from pocket.context import (
     ORIGIN_VERIFY_SECRET_KEY,
     Context,
 )
-from pocket.django import checks as pocket_checks
-from pocket.django import runtime as pocket_django_runtime
 from pocket.django.client_ip import parse_viewer_ip
 from pocket.django.origin_verify import (
     ORIGIN_VERIFY_HEADER_META,
@@ -301,69 +295,3 @@ def test_mw_forbids_non_ascii_header_without_500(monkeypatch):
     out = mw(req)
     assert out is not sentinel
     assert out.status_code == 403
-
-
-# --- system check (pocket.W001): secret があるのに middleware が無い ---
-
-
-def _check_with(monkeypatch, *, secret: str | None, middleware: list[str] | None):
-    if secret is None:
-        monkeypatch.delenv(ORIGIN_VERIFY_SECRET_ENV, raising=False)
-    else:
-        monkeypatch.setenv(ORIGIN_VERIFY_SECRET_ENV, secret)
-    fake = (
-        SimpleNamespace()
-        if middleware is None
-        else SimpleNamespace(MIDDLEWARE=middleware)
-    )
-    with patch.object(pocket_checks, "settings", fake):
-        return pocket_checks.check_origin_verify_middleware()
-
-
-def test_check_warns_when_secret_set_and_middleware_missing(monkeypatch):
-    result = _check_with(
-        monkeypatch,
-        secret=TEST_SECRET,
-        middleware=["django.middleware.security.SecurityMiddleware"],
-    )
-    assert [w.id for w in result] == ["pocket.W001"]
-    assert isinstance(result[0], checks.Warning)
-    assert pocket_checks.ORIGIN_VERIFY_MIDDLEWARE in result[0].msg
-    assert "REMOTE_ADDR" in result[0].msg
-
-
-def test_check_warns_when_middleware_setting_is_absent(monkeypatch):
-    result = _check_with(monkeypatch, secret=TEST_SECRET, middleware=None)
-    assert [w.id for w in result] == ["pocket.W001"]
-
-
-def test_check_silent_when_middleware_present(monkeypatch):
-    result = _check_with(
-        monkeypatch,
-        secret=TEST_SECRET,
-        middleware=[
-            pocket_checks.ORIGIN_VERIFY_MIDDLEWARE,
-            "django.middleware.security.SecurityMiddleware",
-        ],
-    )
-    assert result == []
-
-
-def test_check_silent_without_secret(monkeypatch):
-    """lambda route に載っていない (secret の env が無い) なら middleware は要らない"""
-    assert _check_with(monkeypatch, secret=None, middleware=[]) == []
-    assert _check_with(monkeypatch, secret="", middleware=[]) == []
-
-
-def test_set_envs_registers_the_check(monkeypatch):
-    """set_envs() が検査を登録する (何度呼んでも登録は 1 つ)"""
-    monkeypatch.setattr(pocket_django_runtime, "set_envs_from_resources", lambda: None)
-    monkeypatch.setattr(pocket_django_runtime, "set_envs_from_secrets", lambda: None)
-    pocket_django_runtime.set_envs()
-    pocket_django_runtime.set_envs()
-    registered = [
-        c
-        for c in checks.registry.registry.registered_checks
-        if c is pocket_checks.check_origin_verify_middleware
-    ]
-    assert len(registered) == 1

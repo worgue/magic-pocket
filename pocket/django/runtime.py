@@ -9,15 +9,12 @@ from ..runtime import (
     set_envs_from_aws_resources,
     set_envs_from_secrets,
 )
-from .checks import register_origin_verify_middleware_check
 from .utils import resolve_django_context
 
 
 def set_envs():
     set_envs_from_resources()
     set_envs_from_secrets()
-    # secret の env が入った後で登録する (検査そのものは Django の check の時に走る)
-    register_origin_verify_middleware_check()
 
 
 def add_or_append_env(key: str, value: str):

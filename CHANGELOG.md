@@ -38,9 +38,6 @@
 ### Added
 - `pocket migrate-origin-verify`: 上の切り替えのための移行コマンドです（CloudFront の origin に
   secret header を付けます。移行が済んだ stage では何も書きません。後の版で削除します）。
-- Django の system check `pocket.W001`: origin verify の secret の env があるのに `MIDDLEWARE` に
-  `pocket.django.origin_verify.OriginVerifyMiddleware` が無いと警告します（入れないと、`REMOTE_ADDR` が
-  CloudFront のエッジの IP になります。直接の request は middleware が無くても通りません）。
 
 ### Fixed
 - `pocket destroy` と `pocket resource container destroy`（`--container` なし）が、CodeBuild の log group
