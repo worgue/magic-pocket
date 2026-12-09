@@ -109,6 +109,9 @@ pocket deploy --stage=dev
 | `--yes`, `-y` | 確認プロンプトをスキップ（非対話実行用） |
 
 - リソースの状態が `FAILED`（作成の失敗で rollback した stack など）か `PROGRESS`（前回の操作が進行中）のときは、そのリソースで止まります
+- Lambda の image は、container の stack の更新の中で切り替わります（template の `ImageUri` が、ECR の `:<stage>` タグの image の digest を持ちます）。1 回の更新の中で、role の権限 → 環境変数 → image の順に入るので、新しいコードが起動時に要る権限・環境変数は、コードと同じ deploy で足せます。stack の更新が失敗して rollback すると、image も前のものへ戻ります（`:<stage>` タグは新しい image を指したままなので、原因を直してもう一度 deploy します）
+    - **今動いているコードが要る権限・環境変数を消すときは、2 回に分けてください**（先に、それを使わないコードを deploy し、次の deploy で消します）。同じ deploy で消すと、image が切り替わるまでの数十秒、古いコードが消えた後の設定で動きます
+    - rollback は、前の image が ECR に残っていることが前提です。pocket は ECR に lifecycle policy を付けません。タグの外れた image を消す lifecycle policy を自分で足している場合は、直前の deploy の image が消えない設定にしてください（消えていると rollback が失敗します）
 - Django の static のアップロードと migration も行うときは [`pocket django deploy`](#pocket-django-deploy) を使います
 
 ### pocket build
@@ -373,8 +376,7 @@ pocket migrate-origin-verify --stage=prod
   かまいません。CI では deploy の前に置けます）。
 - 移行が要る stage では、`pocket deploy` / `pocket promote` / `pocket django deploy` /
   `pocket resource container create|update` が、何も変えずに止まってこのコマンドを案内します。
-- 手順の全体と注意（pocket.toml を変える前に実行する・runtime は後から上げる・`external_roles` の
-  role）は「[前の版から上げるとき](configuration.md#origin-verify-upgrade)」を参照してください。
+- 手順の全体と注意（pocket.toml を変える前に実行する・`external_roles` の role）は「[前の版から上げるとき](configuration.md#origin-verify-upgrade)」を参照してください。
 
 このコマンドは移行のためのもので、後の版で削除します。
 

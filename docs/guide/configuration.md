@@ -2137,10 +2137,11 @@ pocket deploy --stage=prod        # Django は pocket django deploy
 3. **`pocket deploy` を実行します**。container の API に authorizer が付きます。CloudFront は既に
    header を送っているので、CloudFront 経由の request は止まりません。
 
-- **runtime（`magic-pocket` / `magic-pocket-rs`）は、上の 3 が済んでから上げてください**。新しい
-  runtime は起動時に project 共有の secret store を読みますが、その読み取りを Lambda の role に足すのは
-  3 の deploy です。runtime を同時に上げると、3 の途中（image の差し替えから stack の更新が終わる
-  まで）で Lambda が起動に失敗します。3 の後で runtime を上げてもう一度 deploy すれば、止まりません。
+- **runtime（`magic-pocket` / `magic-pocket-rs`）は、CLI と同時に上げてかまいません**。新しい
+  runtime は起動時に project 共有の secret store を読み、その読み取りを Lambda の role に足すのは
+  3 の deploy ですが、deploy は image の切り替えを stack の更新に含めていて、role の権限 → 環境変数 →
+  image の順に入ります（[pocket deploy](cli.md#pocket-deploy)）。`external_roles = true` の project は
+  role が stack の外にあるので、上の 1 を先に済ませてください。
 - **`allow_direct` は新しい runtime が要ります**（古い runtime は、知らない項目のある pocket.toml を
   読めずに起動に失敗します）。`allow_direct = true` は、runtime を上げる deploy と同時か、その後に
   足してください。

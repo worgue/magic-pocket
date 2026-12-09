@@ -20,11 +20,11 @@
     指定していなかった stage は、`pocket deploy` が何も変えずに止まります**。stage ごとに 1 回、
     `pocket migrate-origin-verify --stage <stage>` を実行してから deploy してください（CloudFront 経由の
     request を止めずに切り替わります）。移行コマンドは pocket.toml を変える前に実行します。
-  - **runtime（`magic-pocket` / `magic-pocket-rs`）は、CLI を上げて上の移行と deploy を済ませた後で
-    上げてください**。新しい runtime は起動時に project 共有の secret store を読みますが、その読み取りを
-    Lambda の role に足すのが上の deploy のためです（同時に上げると、deploy の途中で Lambda が起動に
-    失敗します）。`allow_direct` は新しい runtime が要るので、runtime を上げる deploy と同時か、
-    その後に足します（古い runtime は pocket.toml を読めずに起動に失敗します）。
+  - runtime（`magic-pocket` / `magic-pocket-rs`）は、CLI と同時に上げてかまいません。新しい runtime は
+    起動時に project 共有の secret store を読みますが、その読み取りを Lambda の role に足す deploy が、
+    role の権限を image より先に入れます（下の「container の deploy」の項）。`allow_direct` は新しい
+    runtime が要るので、runtime を上げる deploy と同時か、その後に足します（古い runtime は
+    pocket.toml を読めずに起動に失敗します）。
   - **`external_roles = true` の project は、上げる前に、Lambda の実行 role に project 共有の
     secret store の読み取りを足してください**（`pocket permissions roles` の出力で role を更新します。
     deploy はこの不足を検出しません）。
@@ -34,6 +34,27 @@
   - secret を作り直したとき（rotation）は `pocket deploy` で反映します。CloudFront の更新が終わるまでの
     数分、CloudFront 経由の request は 403 になります。
   - 手順と応答の一覧は、設定リファレンスの「origin verify」を参照してください。
+- **container の deploy で、Lambda の image の切り替えを stack の更新に含めるようになりました**。
+  container の stack の template の `ImageUri` が、ECR の `:<stage>` タグの image の digest を持ちます
+  （今までは `:<stage>` タグ）。今までは「image の差し替え → stack の更新」の順で、新しいコードが
+  stack の更新でしか入らないもの（role の権限・環境変数）を要る版上げでは、stack の更新が終わるまで
+  Lambda が起動に失敗することがありました。
+  - 1 回の stack の更新の中で、role の権限 → 環境変数 → image の順に入ります。新しいコードが起動時に
+    要る権限・環境変数は、コードと同じ deploy で足せます。
+  - stack の更新が失敗して rollback すると、image も前のものへ戻ります。**今の版までに作った stack への
+    最初の deploy 1 回だけは、rollback しても image は新しいまま残ります**（今までと同じ挙動です。
+    rollback 先の template が `:<stage>` タグのためで、2 回目の deploy からは戻ります）。
+  - template が変わるので、全ての container の stack が次の deploy で更新されます。image だけが変わる
+    deploy（commit が同じ）でも stack を更新するようになり、その分（数十秒）deploy が長くなります。
+  - **今動いているコードが要る権限・環境変数を消すときは、deploy を 2 回に分けてください**（先に、
+    それを使わないコードを deploy し、次の deploy で消します）。同じ deploy で消すと、image が
+    切り替わるまでの数十秒、古いコードが消えた後の設定で動きます（今までは image が先に切り替わって
+    いました）。
+  - rollback は、前の image が ECR に残っていることが前提です。pocket は ECR に lifecycle policy を
+    付けませんが、タグの外れた image を消す lifecycle policy を自分で足している場合は、直前の deploy の
+    image が消えない設定にしてください。
+  - `:<stage>` タグの image が ECR に無いとき、`pocket resource container create|update` は stack を
+    書く前に止まります（`pocket deploy` は先に image を用意するので、変わりません）。
 
 ### Added
 - `pocket migrate-origin-verify`: 上の切り替えのための移行コマンドです（CloudFront の origin に
