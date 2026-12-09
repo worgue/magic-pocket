@@ -142,6 +142,23 @@ pub fn template_synced(
     Ok(deployed == stack.template_hash())
 }
 
+/// 更新の完了待ちの後に、stack が送った `stack` の template になっていることを確かめる。
+///
+/// rollback が完了すると、stack のタグは更新の前の値に戻る。`wait_status` は待ち始めてからの
+/// 遷移で rollback を見分けるので、最初の照会より先に rollback が完了していると成功と判定する。
+/// 更新の後に stack の外を書き換える手順 (container の image の修復) は、その前にこれを呼ぶ
+pub fn ensure_applied(description: Option<&StackDescription>, stack: &StackTemplate) -> Result<()> {
+    if deployed_template_hash(description) == Some(stack.template_hash().as_str()) {
+        return Ok(());
+    }
+    bail!(
+        "Stack '{}' は更新した template になっていません ({})。\
+         更新が rollback された可能性があります。AWS コンソールで stack の event を確認してください。",
+        stack.name,
+        status_detail(description)
+    )
+}
+
 /// deploy で使う状態。COMPLETED でも template が同期していなければ REQUIRE_UPDATE
 pub fn stack_status(
     description: Option<&StackDescription>,
@@ -618,6 +635,24 @@ mod tests {
             ResourceStatus::Progress
         );
         assert_eq!(stack_status(None, &stack).unwrap(), ResourceStatus::NoExist);
+    }
+
+    #[test]
+    fn test_ensure_applied_compares_deployed_hash() {
+        let stack = template("abc");
+        let mut deployed = description("UPDATE_COMPLETE");
+        deployed.tags = vec![(TEMPLATE_HASH_TAG.to_string(), stack.template_hash())];
+        ensure_applied(Some(&deployed), &stack).expect("送った template");
+
+        // rollback が完了した stack: 状態は COMPLETED だが、タグは更新の前の値
+        let mut rolled_back = description("UPDATE_ROLLBACK_COMPLETE");
+        rolled_back.tags = vec![(TEMPLATE_HASH_TAG.to_string(), "old".to_string())];
+        let error = ensure_applied(Some(&rolled_back), &stack).expect_err("rollback");
+        let error = error.to_string();
+        assert!(error.contains("UPDATE_ROLLBACK_COMPLETE"), "{error}");
+        assert!(error.contains("rollback された可能性"), "{error}");
+
+        assert!(ensure_applied(None, &stack).is_err());
     }
 
     #[test]

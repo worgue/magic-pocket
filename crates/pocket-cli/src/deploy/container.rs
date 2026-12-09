@@ -17,8 +17,8 @@ use super::mediator::{Mediator, SecretsReady};
 use super::secret_store::SecretStore;
 use super::template_secrets;
 use crate::stack::ops::{
-    cfn_status, template_synced, wait_status, ResourceStatus, StackApi, StackDescription,
-    StackResource, WaitOptions,
+    cfn_status, ensure_applied, template_synced, wait_status, ResourceStatus, StackApi,
+    StackDescription, StackResource, WaitOptions,
 };
 use crate::stack::{vpc as vpc_stack, StackTemplate};
 use crate::status::sink::Sink;
@@ -182,6 +182,9 @@ impl<A: ContainerAws, L: LambdaApi, S: SecretStore> ContainerDeploy<'_, A, L, S>
         if !template_synced(description.as_ref(), &stack)? {
             self.aws.update_stack(&stack).await?;
             self.wait_stack(&stack).await?;
+            // 待ちが見逃した rollback の後に、戻った image を差し替えない
+            let updated = self.aws.describe_stack(&stack.region, &stack.name).await?;
+            ensure_applied(updated.as_ref(), &stack)?;
         }
         self.repair_images(c, &image_hash, sink).await?;
         lambda::sync_deploy_hash(self.lambda, sink, c, self.waits.lambda).await
@@ -476,6 +479,8 @@ mod tests {
         stack_updates_code: bool,
         /// true なら、stack の更新が失敗して rollback する
         stack_rolls_back: bool,
+        /// true なら、stack の更新が最初の照会より先に rollback を完了する
+        stack_rolled_back_at_once: bool,
         /// 次の describe の後に移る stack の状態 (stack 名, 状態)
         next_status: RefCell<Option<(String, String)>>,
         env: RefCell<BTreeMap<String, BTreeMap<String, String>>>,
@@ -570,7 +575,20 @@ mod tests {
                 description.status = "UPDATE_IN_PROGRESS".to_string();
                 let rolled_back = "UPDATE_ROLLBACK_COMPLETE".to_string();
                 *self.next_status.borrow_mut() = Some((stack.name.clone(), rolled_back));
-            } else if self.stack_updates_code {
+                return Ok(());
+            }
+            if self.stack_rolled_back_at_once {
+                // タグは更新の前の値に戻っている
+                let mut stacks = self.stacks.borrow_mut();
+                let description = stacks.get_mut(&stack.name).expect("stack");
+                description.status = "UPDATE_ROLLBACK_COMPLETE".to_string();
+                return Ok(());
+            }
+            // 実 AWS と同じく、更新した stack のタグは送った template の hash になる
+            let mut stacks = self.stacks.borrow_mut();
+            let description = stacks.get_mut(&stack.name).expect("stack");
+            description.tags = vec![(TEMPLATE_HASH_TAG.to_string(), stack.template_hash())];
+            if self.stack_updates_code {
                 let mut code = self.code.borrow_mut();
                 for name in &self.functions {
                     code.insert(name.clone(), IMAGE.to_string());
@@ -1043,6 +1061,40 @@ routes = [{ is_default = true, type = "lambda", handler = "main.wsgi" }]
             .await
             .unwrap_err();
         assert!(error.to_string().contains("rolled back"), "{error}");
+        assert_eq!(
+            *fake.calls.borrow(),
+            vec![
+                format!("update_secrets {SECRETS}"),
+                "container_template".to_string(),
+                format!("update_stack {STACK}"),
+            ]
+        );
+        assert_eq!(fake.code.borrow()[&wsgi], "olddigest");
+    }
+
+    /// 最初の照会より先に rollback が完了していても (待ちは成功と判定する)、エラーで止まり、
+    /// 戻った image を差し替えない
+    #[tokio::test]
+    async fn test_update_stops_when_stack_rolled_back_before_first_describe() {
+        let ctx = context_from_toml(&toml(""), "prod");
+        let c = main(&ctx);
+        let wsgi = c.handlers.get("wsgi").unwrap().function_name.clone();
+        let fake = Fake {
+            repository: Some("123.dkr.ecr/repo".to_string()),
+            functions: BTreeSet::from([wsgi.clone()]),
+            template_body: "Resources: {}\n".to_string(),
+            stack_rolled_back_at_once: true,
+            ..Default::default()
+        }
+        .with_code(&wsgi, "olddigest")
+        .with_stack(STACK, "UPDATE_COMPLETE", &[(TEMPLATE_HASH_TAG, "stale")]);
+        let error = deploy(&fake)
+            .update(&ctx, "main", &mut Recorder::default(), || Ok(ctx.clone()))
+            .await
+            .unwrap_err();
+        let error = error.to_string();
+        assert!(error.contains("UPDATE_ROLLBACK_COMPLETE"), "{error}");
+        assert!(error.contains("rollback された可能性"), "{error}");
         assert_eq!(
             *fake.calls.borrow(),
             vec![
