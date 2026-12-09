@@ -46,10 +46,12 @@
     rollback 先の template が `:<stage>` タグのためで、2 回目の deploy からは戻ります）。
   - template が変わるので、全ての container の stack が次の deploy で更新されます。image だけが変わる
     deploy（commit が同じ）でも stack を更新するようになり、その分（数十秒）deploy が長くなります。
-  - **今動いているコードが要る権限・環境変数を消すときは、deploy を 2 回に分けてください**（先に、
-    それを使わないコードを deploy し、次の deploy で消します）。同じ deploy で消すと、image が
-    切り替わるまでの数十秒、古いコードが消えた後の設定で動きます（今までは image が先に切り替わって
-    いました）。
+  - **今動いているコードが新しい設定では動かない変更は、deploy を 2 回に分けてください**。Lambda の
+    設定（role の権限・環境変数・handler の `command`）は image より先に切り替わるので、同じ deploy で
+    変えると、image が切り替わるまでの数十秒、古いコードが新しい設定で動きます（今までは image が
+    先に切り替わっていました）。要る権限・環境変数を消すときは、先にそれを使わないコードを deploy し、
+    次の deploy で消します。handler の `command` を新しい image にしか無いものへ変えるときは、先に
+    新しい command を含むコードを deploy し、次の deploy で `command` を変えます。
   - rollback は、前の image が ECR に残っていることが前提です。pocket は ECR に lifecycle policy を
     付けませんが、タグの外れた image を消す lifecycle policy を自分で足している場合は、直前の deploy の
     image が消えない設定にしてください。
