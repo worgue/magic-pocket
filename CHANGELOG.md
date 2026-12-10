@@ -4,7 +4,7 @@
 書き方は[Keep a Changelog](http://keepachangelog.com/en/1.0.0/)に基づきます。<br>
 バージョンは[Semantic Versioning](http://semver.org/spec/v2.0.0.html)に従います。
 
-## [Unreleased]
+## [0.52.0](https://github.com/worgue/magic-pocket/releases/tag/0.52.0) - 2026-12-10
 
 ### Changed
 - **破壊的変更: CloudFront の `type = "lambda"` の route に載せた handler は、CloudFront を経由した
