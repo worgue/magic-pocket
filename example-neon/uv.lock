@@ -116,7 +116,7 @@ wheels = [
 
 [[package]]
 name = "magic-pocket"
-version = "0.51.0"
+version = "0.52.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "apig-wsgi" },
@@ -125,9 +125,9 @@ dependencies = [
     { name = "pydantic" },
     { name = "rich" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4d/76/7cd6c330c4c59a684384428b92862866009c2fe454f428457d50736aa1ec/magic_pocket-0.51.0.tar.gz", hash = "sha256:532a54bc07bfb578971b31dc566a87de3949d438b593791883689f57c032ee83", size = 1749274, upload-time = "2026-12-03T03:24:42.06Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cc/d2/ab4848086ad2c3affebc46ab80e9a16851b3720e9f8e8d3a31df76acc23d/magic_pocket-0.52.0.tar.gz", hash = "sha256:2bb4102f221c571a6b3795eed6d734a90ff806908605dde3e44a862553aad27f", size = 1800815, upload-time = "2026-12-10T02:58:17.487Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d0/f8/1af2a332c7e3c92c00238aa791e824232dbe9976203a04652a48e5316542/magic_pocket-0.51.0-py3-none-any.whl", hash = "sha256:a21ec22cb8f679c39f7db75290a2e4872c51cf10148685390d89505aeb899e3c", size = 131679, upload-time = "2026-12-03T03:24:40.776Z" },
+    { url = "https://files.pythonhosted.org/packages/a8/e1/67381aefbca7b9fd0809669977df9f30c111111ecb6a19718e1f88c80fe2/magic_pocket-0.52.0-py3-none-any.whl", hash = "sha256:d6e18ed51c9029c0d9bc26740cfc811dcd2a32939fdcfe5da6d86379fc01ee21", size = 132434, upload-time = "2026-12-10T02:58:15.87Z" },
 ]
 
 [package.optional-dependencies]
@@ -175,7 +175,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "boto3", specifier = ">=1.34.28" },
-    { name = "magic-pocket", extras = ["django"], specifier = "==0.51.0" },
+    { name = "magic-pocket", extras = ["django"], specifier = "==0.52.0" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.1" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.2.1" },
 ]
