@@ -42,3 +42,6 @@ forge.local.toml
 
 # 参考用に置いた他プロジェクト (公開 repo に混入させない)
 /sample/
+
+# op に host で実行してもらう script の置き場 (AGENTS_COMMON.md「シェル実行の罠」)
+/op-scripts/

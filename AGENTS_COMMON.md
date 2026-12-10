@@ -12,6 +12,16 @@ agent 非依存の指示はすべてここに書きます (Claude / Codex 固有
 - すべてのファイルは改行（LF）で終わる
 - 行末の空白は削除する
 
+## シェル実行の罠
+
+- **op に host で実行してもらう複数行のコマンドは、貼り付け用の code block で出さず
+  script ファイルで渡す**。repo root の `op-scripts/` に置き (`.gitignore` で除外済み)、
+  host から見える絶対 path (`git worktree list` が出す worktree の path +
+  `op-scripts/<名前>.sh`) を 1 行で伝える。端末への貼り付けは行頭に字下げが入って heredoc の
+  終端が効かず、host の zsh では変数が語に分かれないので、複数行はそのままでは動かない
+  ことが多い。渡す前に `bash -n` で構文を確かめ、用が済んだら消す。1 行で済むコマンドは
+  code block でよい
+
 ## 公開リポジトリに書いてよい語彙
 
 このリポジトリは公開されている。tracked ファイル (docs / コード / テスト / example の
