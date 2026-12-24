@@ -3,7 +3,8 @@
 # (justfile のレシピが、この script 経由で cargo を呼ぶ。素の cargo は上限も排他も通らない)。
 #
 # - 同じ project の cargo は 1 本ずつ走る。別の cargo が走っていたら、終わるまで待つ
-# - メモリの上限と実行時間の上限は、その実行 (scope) に付く (待った時間も実行時間の上限に含む)。
+# - メモリの上限と実行時間の上限は、その実行 (scope) に付く (別の cargo や貸し出しを待った時間も、
+#   実行時間の上限に含む)。
 #   時間切れで rustc ごと止まる → 理由を出して exit 143
 # - メモリの上限を超えたら、カーネルが scope の中のプロセス (rustc 等) だけを止める → exit 137
 # - 起動の前に、コンテナの空きを見る。「この cargo の上限 + コンテナで今使われている回収できないメモリ + 余裕」が
@@ -19,7 +20,7 @@
 #                     既定で足りないレシピは、レシピの側で大きい値を指定する (足りない分は借りる)。
 #                     借りられない host で、コンテナの上限を超える値を明示すると、cargo を起動せずに止まる
 #   VM_CARGO_LEASE    never で、起動前の空きの判定と貸し出しの利用をしない (rust-analyzer も止めない)
-#   VM_CARGO_LEASE_WAIT  借りられるまで待つ時間 (分。既定 30)
+#   VM_CARGO_LEASE_WAIT  借りられるまで待つ時間 (分。既定 30。実行時間の上限の残りより長くは待たない)
 #   VM_CARGO_TIMEOUT  実行時間の上限 (秒。既定 1800)。0 で上限なし・待たない (常駐する
 #                     開発サーバーの run 用。ビルドには使わない)
 #   VM_CARGO_SCOPE    never で上限を付けない・待たない
@@ -29,6 +30,7 @@ set -uo pipefail
 
 memory="${VM_CARGO_MEMORY:-3072M}"
 limit="${VM_CARGO_TIMEOUT:-1800}"
+total="$limit"
 
 # VM_CARGO_HELD: この script が起動した cargo の中から呼ばれた (外側の上限の中にいる)
 if [ -n "${CI:-}" ] || [ "${VM_CARGO_SCOPE:-}" = "never" ] || [ -n "${VM_CARGO_HELD:-}" ]; then
@@ -43,14 +45,6 @@ if ! command -v systemd-run >/dev/null 2>&1 || ! systemctl --user show-environme
 fi
 
 props=(-p "MemoryMax=${memory}" -p MemorySwapMax=0)
-# OOMPolicy=continue: user の systemd の既定 (stop) では、1 個の OOM kill で scope ごと止まり、
-# `Terminated` しか残らない (理由を出す shell も止まる)。
-# scope の OOMPolicy は systemd 253 から。古い版 (Ubuntu 22.04 の 249 等) は指定をエラーにして cargo が
-# 起動しないので、付けない (古い版は、OOM kill で scope ごと止めることもしない)
-systemd_version="$(systemd-run --version 2>/dev/null | awk 'NR == 1 { print $2 }')"
-if [[ "$systemd_version" =~ ^[0-9]+ ]] && [ "${BASH_REMATCH[0]}" -ge 253 ]; then
-    props+=(-p OOMPolicy=continue)
-fi
 if [ "$limit" != "0" ]; then
     # ロックはこの script のファイルに取る (project に 1 つ。repo の中の独立 crate も同じ script を
     # 指すので同じロックになる)。下の shell が cargo の終了まで持つ。cargo には
@@ -69,7 +63,6 @@ if [ "$limit" != "0" ]; then
         exit 2
     fi
     export VM_CARGO_HELD=1
-    props+=(-p "RuntimeMaxSec=${limit}")
 fi
 
 # --- 起動前の空きの判定 ---
@@ -166,8 +159,10 @@ stop_rust_analyzer() {
     if [ "${#targets[@]}" = 0 ]; then return 1; fi
 
     # 凍らせてから配下を引く (凍ったプロセスは子を作れないので、新しい PID が出なくなれば対象が確定する)。
-    # 途中で中断されると凍ったまま残るので、止め終わるまで INT / TERM を受けない
-    trap '' INT TERM
+    # 途中で中断されると凍ったまま残るので、INT / TERM は受けたことだけを控え、止め終わってから終わる
+    local interrupted=""
+    trap 'interrupted="${interrupted:-130}"' INT
+    trap 'interrupted="${interrupted:-143}"' TERM
     for _ in {1..20}; do
         kill -STOP "${targets[@]}" 2>/dev/null
         # 最大 1 秒待つ (I/O 待ちで凍らないものがあっても、止める方へ進む)
@@ -194,6 +189,10 @@ stop_rust_analyzer() {
         kill -CONT "${targets[@]}" 2>/dev/null
     fi
     trap - INT TERM
+    if [ -n "$interrupted" ]; then
+        echo "[vm-cargo] 中断されたので、cargo は起動していません" >&2
+        exit "$interrupted"
+    fi
     if [ "$frozen" = 0 ]; then
         echo "[vm-cargo] 警告: 配下のプロセスを確かめられないので、rust-analyzer を止めませんでした (PID ${targets[*]})" >&2
         return 1
@@ -241,6 +240,10 @@ if [ "${VM_CARGO_LEASE:-}" != "never" ]; then
             exit 2
         else
             wait_min="${VM_CARGO_LEASE_WAIT:-30}"
+            # 待った時間も実行時間の上限に含むので、残りより長くは待たない (分へ切り上げ。最短 1 分)
+            left_min=$(((total - SECONDS + 59) / 60))
+            if [ "$left_min" -lt 1 ]; then left_min=1; fi
+            if [ "$wait_min" -gt "$left_min" ]; then wait_min="$left_min"; fi
             lease_min=$(((limit + 59) / 60 + 2))
             if [ "$lease_min" -gt 180 ]; then lease_min=180; fi
             echo "[vm-cargo] forge-resources memory request でコンテナの上限を借ります (期限 ${lease_min} 分。借りられなければ最大 ${wait_min} 分待ちます)" >&2
@@ -295,8 +298,26 @@ if [ "${VM_CARGO_LEASE:-}" != "never" ]; then
     fi
 fi
 
+if [ "$total" != "0" ]; then
+    # ここまでに使った時間 (別の cargo・貸し出しの待ち) を引いた残りを、scope の上限にする
+    limit=$((total - SECONDS))
+    if [ "$limit" -lt 1 ]; then
+        echo "[vm-cargo] 待っている間に実行時間の上限 ${total} 秒に達しました。cargo は起動していません" >&2
+        exit 2
+    fi
+    props+=(-p "RuntimeMaxSec=${limit}")
+fi
 if [ "${VM_CARGO_REPORT:-}" = "1" ]; then
     echo "[vm-cargo] メモリの上限 ${memory} / 実行時間の上限 ${limit} 秒" >&2
+fi
+# OOMPolicy=continue: user の systemd の既定 (stop) では、1 個の OOM kill で scope ごと止まり、
+# `Terminated` しか残らない (理由を出す shell も止まる)。scope の OOMPolicy を知らない古い systemd
+# (Ubuntu 22.04 の 249 など) は、この指定があると起動そのものを断るので、先に試して、断られたら外す。
+# ほかの理由の失敗では外さない (下の本番の起動が、同じ理由を出して止まる)
+if ! probe=$(systemd-run --user --scope --collect -q -p OOMPolicy=continue true 2>&1) && [[ "$probe" == *OOMPolicy* ]]; then
+    echo "[vm-cargo] 警告: この VM の systemd は scope の OOMPolicy を受け付けないので、外して起動します (メモリの上限は付きます。超えたときに、理由が出ずに Terminated だけで終わることがあります)" >&2
+else
+    props+=(-p OOMPolicy=continue)
 fi
 # --collect: 上限で止まった scope を failed のまま残さない。
 # --expand-environment=no: 新しい systemd (254 以降) は、--scope でも引数の ${名前} を bash に渡す前に展開し、
@@ -307,13 +328,14 @@ if systemd-run --help 2>/dev/null | grep -q -- '--expand-environment'; then
 fi
 export VM_CARGO_SCOPE_MEMORY="$memory"
 export VM_CARGO_SCOPE_LIMIT="$limit"
+export VM_CARGO_SCOPE_TOTAL="$total"
 # 時間切れでは scope の全プロセスに SIGTERM が届き、cargo が止まった後に on_term が理由を出す。
 # 最大メモリは cargo が終わったときだけ出る (時間切れでは出ない)
 scope+=("${props[@]}" bash -c '
     on_term() {
         # 秒の端数と起動の差があるので、1 秒の幅を見る
         if [ "$VM_CARGO_SCOPE_LIMIT" != 0 ] && [ "$SECONDS" -ge $((VM_CARGO_SCOPE_LIMIT - 1)) ]; then
-            echo "[vm-cargo] 実行時間の上限 ${VM_CARGO_SCOPE_LIMIT} 秒に達したので止めました (コンパイルエラーではありません)" >&2
+            echo "[vm-cargo] 実行時間の上限 ${VM_CARGO_SCOPE_TOTAL} 秒に達したので止めました (コンパイルエラーではありません)" >&2
             echo "[vm-cargo] 途中までの成果物は残っているので、もう一度実行すると続きから進みます。延ばすなら VM_CARGO_TIMEOUT=<秒>" >&2
         fi
         exit 143
