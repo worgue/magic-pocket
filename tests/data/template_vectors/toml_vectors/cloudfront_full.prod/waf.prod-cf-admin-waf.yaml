@@ -19,10 +19,16 @@ Description: WAFv2 IPSet + WebACL for CloudFront (us-east-1)
 #     allowlist 済み IP からの異常な頻度のアクセスも止めるため (KN1870)
 #   - block は CustomResponse 429 (allowlist 外の 403 と区別するため)
 #   - 集計キーは送信元 IP 固定 (CloudFront 配下では viewer IP)
+#   - path は、書き方の違い (多重エンコード・//・/./・/../・\) をそろえてから比べる。
+#     1 回のデコードだけで比べると、書き方を変えた request が数えられずに同じ処理へ届く
 # - waf.allow_rules:
 #   - IPSet / managed rules より先 (priority r..r+n-1) に評価される allow
 #   - header rule の SearchString は managed secret 値の焼き込み
 #     (enable_origin_verify の OriginCustomHeaders と同じ exposure class)
+#   - path は、1 回デコードした形で比べ、崩れた書き方 (. や .. の区切り・\・残った
+#     エンコード・制御文字) を含む request は allow しない。/<許可した path>/../<別の path>
+#     で別の path が通るのを防ぐ。rate_limits のようにそろえて比べると、
+#     /<別の path>/../<許可した path> が新しく通るので、条件を足すだけにしている
 
 Resources:
 

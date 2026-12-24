@@ -4,6 +4,30 @@
 書き方は[Keep a Changelog](http://keepachangelog.com/en/1.0.0/)に基づきます。<br>
 バージョンは[Semantic Versioning](http://semver.org/spec/v2.0.0.html)に従います。
 
+## [Unreleased]
+
+### Security
+- **WAF の `rate_limits` の `path` が、URL の書き方を変えた request を数えていなかった問題を直しました**。
+  比較の前に URL デコードを 1 回するだけだったので、`//`・`/./`・`/../`・`\` を挟んだ書き方や、二重・三重に
+  エンコードした書き方の request は、アプリの同じ処理に届くのにルールに当たりませんでした。デコード
+  （3 回まで）と正規化の後の形で比べるようになりました。
+- **WAF の `allow_rules` の `path` が、許可していない path を通すことがあった問題を直しました**。
+  `/<許可した path>/../<別の path>` の書き方の request が、IP allowlist などの判定を受けずに
+  別の path へ届いていました。`.` や `..` の区切り・`\`・二重の URL エンコード・制御文字を含む
+  request は、`allow_rules` の `path` では許可しなくなりました（次の判定へ進みます）。
+
+### Changed
+- `[cloudfront.<name>.waf]` のある全ての stage で、次の deploy で WAF の stack が 1 回更新されます。
+  - `path` のある `rate_limits` は、ルールの定義が変わるので、更新のときに集計がリセットされます。
+  - **`rate_limits` の `path` に `//`・`/./`・`/../`・`%` を含む値を書いている場合は、deploy の前に、
+    デコードして正規化した形（`/api//login` → `/api/login`）へ直してください**。そのままでは
+    どの request にも一致しなくなります。
+  - `allow_rules` の `path` で許可していた request のうち、上の崩れた書き方のものは通らなくなります。
+  - WebACL の容量（WCU）が増えます。`path` のある `rate_limits` は、1 件が 14 から 44 になります
+    （2 件目からは増分が小さくなります）。追加料金なしで使える 1,500 に対しては小さい増分です。
+- `path` のルールは、同じ処理に届くすべての書き方を数える保証ではありません。残る制限と対策は、
+  設定リファレンスの「rate_limits」を参照してください。
+
 ## [0.52.0](https://github.com/worgue/magic-pocket/releases/tag/0.52.0) - 2026-12-10
 
 ### Changed

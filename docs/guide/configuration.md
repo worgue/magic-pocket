@@ -1843,11 +1843,17 @@ header = "SMOKE_ALLOW_SECRET"
 
 | フィールド | 型 | 説明 |
 |-----------|------|------|
-| `path` | str \| None | 対象 path。末尾 `*` は prefix 一致、それ以外は完全一致。比較は URL デコード後（`/%61pi/` も `/api/` として扱う）。`*` を除いて 200 bytes 以内 |
+| `path` | str \| None | 対象 path。末尾 `*` は prefix 一致、それ以外は完全一致。比較は URL デコード後（`/%61pi/` も `/api/` として扱う）。崩れた書き方の request は通さない（下記）。`*` を除いて 200 bytes 以内 |
 | `header` | str \| None | managed secret のキー名。指定するとヘッダ `x-pocket-waf-allow` の値が secret と一致するリクエストのみ allow |
 
 - `path` / `header` の**少なくとも一方が必要**です。両方指定した場合は AND
   (その path かつ secret 持ちのみ allow) になります
+- `path` は、**崩れた書き方の request を allow しません**。`.` や `..` の区切り、`\`、二重の
+  URL エンコード、制御文字を含む request は、`path` に一致していても IP allowlist などの次の
+  判定へ進みます。`/<許可した path>/../<別の path>` の書き方で、許可していない path が
+  通るのを防ぐためです
+- `path` には、URL デコードして正規化した形を書いてください（`//`・`/./`・`/../`・`%` を
+  含めない）
 - `header` の secret は **toml に値を書かず**、pocket が自動生成して
   SSM に保存します ([origin verify](#origin-verify) の `POCKET_ORIGIN_VERIFY_SECRET` と
   同じ managed secret 経路)。ヘッダ名は `x-pocket-waf-allow` 固定です
@@ -1901,7 +1907,7 @@ rate_limits = [
 | `limit` | int | 必須 | 窓あたりの上限回数。10 以上 |
 | `window_sec` | int | `300` | 集計の窓（秒）。`60` / `120` / `300` / `600` のいずれか |
 | `action` | str | `"block"` | `block` = 429 を返す / `count` = 止めずにメトリクスに記録するだけ |
-| `path` | str \| None | `None` | 対象 path。末尾 `*` は prefix 一致、それ以外は完全一致。比較は URL デコード後（`/%61pi/` も `/api/` として扱う）。`*` を除いて 200 bytes 以内。省略で全リクエスト |
+| `path` | str \| None | `None` | 対象 path。末尾 `*` は prefix 一致、それ以外は完全一致。比較は URL デコードと正規化の後（下記）。`*` を除いて 200 bytes 以内。省略で全リクエスト |
 
 - **全ルールの先頭で評価されます**。`allow_rules` の秘密ヘッダを持つ呼び手や
   IP allowlist 済みの IP も、超過すれば止まります。漏れた秘密ヘッダや侵害された
@@ -1914,6 +1920,17 @@ rate_limits = [
   届きません。狭い path のルールを先に書いてください
 - `block` は **429** を返します（WAF の既定の 403 だと IP allowlist 外の拒否と
   区別できないため）。CloudFront の手前で止まるので Lambda は呼ばれません
+- `path` は、request の path を **URL デコード（3 回まで）して正規化した形**と比べます。
+  `//`・`/./`・`/../`・`\` を挟んだ書き方や、二重・三重にエンコードした書き方も、同じ path として
+  数えます。`path` には正規化した形を書いてください（`//`・`/./`・`/../`・`%` を含む値は、
+  どの request にも一致しません）
+- **`path` のルールは、同じ処理に届くすべての書き方を数える保証ではありません**。path の途中や
+  末尾に余分な文字を足した書き方は、一致しないことがあります。末尾に足す書き方は、`path` の
+  末尾に `*` を付けると数えられます。確実に止めたい場合は、`path` の無い全体のルールを
+  `action = "block"` で併せて置いてください（書き方に関わらず、すべてのリクエストを数えます）
+- `rate_limits` / `allow_rules` を変えたときや、pocket の版上げで WAF の定義が変わったときは、
+  次の deploy で WAF の stack が更新されます。`rate_limits` のルールの定義が変わると、
+  それまでの集計はリセットされます
 - 集計キーは送信元 IP 固定です。CloudFront 配下では WAF が見る IP が viewer の
   IP なので、X-Forwarded-For の設定は不要です
 - `enable_ip_set = false` で `managed_rule_groups` が無い場合、`action = "block"` の

@@ -19,10 +19,16 @@ Description: WAFv2 IPSet + WebACL for CloudFront (us-east-1)
 #     allowlist 済み IP からの異常な頻度のアクセスも止めるため (KN1870)
 #   - block は CustomResponse 429 (allowlist 外の 403 と区別するため)
 #   - 集計キーは送信元 IP 固定 (CloudFront 配下では viewer IP)
+#   - path は、書き方の違い (多重エンコード・//・/./・/../・\) をそろえてから比べる。
+#     1 回のデコードだけで比べると、書き方を変えた request が数えられずに同じ処理へ届く
 # - waf.allow_rules:
 #   - IPSet / managed rules より先 (priority r..r+n-1) に評価される allow
 #   - header rule の SearchString は managed secret 値の焼き込み
 #     (enable_origin_verify の OriginCustomHeaders と同じ exposure class)
+#   - path は、1 回デコードした形で比べ、崩れた書き方 (. や .. の区切り・\・残った
+#     エンコード・制御文字) を含む request は allow しない。/<許可した path>/../<別の path>
+#     で別の path が通るのを防ぐ。rate_limits のようにそろえて比べると、
+#     /<別の path>/../<許可した path> が新しく通るので、条件を足すだけにしている
 
 Resources:
   # {% if waf.enable_ip_set %}
@@ -82,6 +88,12 @@ Resources:
                   TextTransformations:
                     - Priority: 0
                       Type: URL_DECODE
+                    - Priority: 1
+                      Type: URL_DECODE
+                    - Priority: 2
+                      Type: URL_DECODE
+                    - Priority: 3
+                      Type: NORMALIZE_PATH_WIN
               # {% endif %}
           VisibilityConfig:
             SampledRequestsEnabled: true
@@ -95,7 +107,7 @@ Resources:
           Action:
             Allow: {}
           Statement:
-            # {% if rule.path and rule.header %}
+            # {% if rule.path %}
             AndStatement:
               Statements:
                 - ByteMatchStatement:
@@ -106,6 +118,16 @@ Resources:
                     TextTransformations:
                       - Priority: 0
                         Type: URL_DECODE
+                - NotStatement:
+                    Statement:
+                      RegexMatchStatement:
+                        FieldToMatch:
+                          UriPath: {}
+                        RegexString: '/\.\.?([/?# ]|$)|\\|%[0-9A-Fa-f]{2}|[\x00-\x1f]'
+                        TextTransformations:
+                          - Priority: 0
+                            Type: URL_DECODE
+                # {% if rule.header %}
                 - ByteMatchStatement:
                     FieldToMatch:
                       SingleHeader:
@@ -115,15 +137,7 @@ Resources:
                     TextTransformations:
                       - Priority: 0
                         Type: NONE
-            # {% elif rule.path %}
-            ByteMatchStatement:
-              FieldToMatch:
-                UriPath: {}
-              PositionalConstraint: "{{ rule.path_positional_constraint }}"
-              SearchString: "{{ rule.path_search_string }}"
-              TextTransformations:
-                - Priority: 0
-                  Type: URL_DECODE
+                # {% endif %}
             # {% else %}
             ByteMatchStatement:
               FieldToMatch:
