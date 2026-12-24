@@ -6,6 +6,7 @@ agent 非依存の指示はすべてここに書きます (Claude / Codex 固有
 ## 言語設定
 **このプロジェクトは日本語が基準です。エージェントとのやり取りは日本語で行ってください。**
 コメント、ドキュメント、コミットメッセージなど、すべて日本語で記述してください。
+コミットメッセージは gitmoji + 日本語で書く: `:{gitmoji}: {日本語の要約}` (例: `:sparkles: 〜を追加` / `:bug: 〜を修正` / `:memo: 〜を追記`)
 
 ## ファイルフォーマット
 - 文字エンコーディング: UTF-8
@@ -21,6 +22,11 @@ agent 非依存の指示はすべてここに書きます (Claude / Codex 固有
   終端が効かず、host の zsh では変数が語に分かれないので、複数行はそのままでは動かない
   ことが多い。渡す前に `bash -n` で構文を確かめ、用が済んだら消す。1 行で済むコマンドは
   code block でよい
+
+## secret の取り扱い
+
+- API キーなどの secret は AWS SSM Parameter Store に `SecureString` で置く
+  (`aws ssm put-parameter --type SecureString` / `aws ssm get-parameter --with-decryption`)
 
 ## 公開リポジトリに書いてよい語彙
 
@@ -188,13 +194,17 @@ forge の VM (コンテナ) はメモリの上限が約 4GB で、超えても O
   (`scripts/vm-cargo.sh`)。別の cargo が走っていたら、終わるまで待つ (待ちの表示が出たら、止めずに
   待つ)。素の cargo はこれを通らず、フルビルドが重なると VM が固まる。`cargo fmt` / `cargo add` /
   `cargo tree` などビルドを伴わないものは素でよい
-- **ビルドを伴う just のレシピの前に、rust-analyzer が動いていれば止める
-  (`pkill -x rust-analyzer`。止めた後に、起動済みの `cargo check` が残っていないことを
-  `pgrep -af '[c]argo check'` で確かめる)。レシピの実行中は LSP ツールを呼ばない**。rust-analyzer は
-  本体で 2GB 級を使い、自分で回す `cargo check` が `target/` のロックを握る。cargo が進まないときは、
-  rust-analyzer の配下に `cargo check` が居るかを見る
-  (`pgrep -x rust-analyzer | xargs -rn1 pgrep -a -P`)。VM を作り直すと rust-analyzer は消えるので、
-  `just install-tools` で入れ直す
+- **レシピの cargo のメモリの上限は既定 3072M**。超えると exit 137 で止まり、理由と次の手が出る
+  (コンパイルエラーではない)。依存を全部作り直すビルドは、並列 2 だと超えうるので
+  `CARGO_BUILD_JOBS=1` を付けて回す。コンテナの空きが足りないと、レシピは起動の前に rust-analyzer を
+  止め、それでも足りなければ `forge-resources` で上限を借りる。**借りられずに exit 2 で終わったら、
+  判定や上限を外して回さず、表示された理由を添えて人に報告する**
+- **ビルドを伴う just のレシピの実行中は、LSP ツールを呼ばない**。rust-analyzer は本体で 2GB 級を使い、
+  ビルドと重なると VM が固まる。実行中に起動した分は、レシピからは止められない。
+  cargo が進まないときは、rust-analyzer の配下に `cargo check` が居て `target/` のロックを握って
+  いないかを見る (`pgrep -x rust-analyzer | xargs -rn1 pgrep -a -P`。居れば `pkill -x rust-analyzer` で
+  止め、`cargo check` が残っていないことを `pgrep -af '[c]argo check'` で確かめる)。VM を作り直すと
+  rust-analyzer は消えるので、`just install-tools` で入れ直す
 - **root の `Cargo.toml` の `[profile.dev]` と `.cargo/config.toml` の `jobs = 2` は外さない**
   (依存の debuginfo を切ってリンクのメモリと `target/` を減らし、重い crate の同時コンパイルを
   2 個までにする)。CI は `CARGO_BUILD_JOBS: default` で並列数の上限を外している

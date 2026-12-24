@@ -62,9 +62,10 @@ lint-rust: _target-gc-guard
 ship-prod sha="":
     bash scripts/ship.sh prod {{sha}}
 
-# SAST (semgrep) を repo 全量に掛ける。CI の test.yml も呼ぶ。検出があれば exit 1 (--error)
+# SAST (semgrep) を repo 全量に掛ける。CI の test.yml も呼ぶ。検出があれば exit 1 (--error)、
+# timeout などで検査が完走しなければ exit 2 (--strict)。対象から外すものは .semgrepignore に書く
 semgrep-all:
-    uvx semgrep@{{semgrep_version}} scan --config p/python --config p/django --error --metrics=off .
+    uvx semgrep@{{semgrep_version}} scan --config p/python --config p/django --error --strict --metrics=off .
 
 # target/ を作り直し、フルビルド直後のサイズを baseline として記録する
 target-gc:
@@ -119,7 +120,10 @@ _target-gc-guard:
     # du -s target は数秒かかるので 1 日 1 回に間引く
     [ $(( now - ${last_check:-0} )) -lt 86400 ] && exit 0
     kb=$(du -sk target 2>/dev/null | cut -f1)
-    sed -i "s/^last_check=.*/last_check=$now/" "$state"
+    # sed -i は GNU と BSD (macOS) で引数の形が違うので、3 行とも書き直す。一時ファイルに書いて
+    # mv で置き換える (直接上書きすると、並行する guard が空の状態を読んで target-gc を起動する)
+    printf 'baseline_kb=%s\nlast_gc=%s\nlast_check=%s\n' "${baseline_kb:-0}" "${last_gc:-0}" "$now" > "$state.$$" \
+        && mv "$state.$$" "$state"
     ratio=${TARGET_GC_RATIO:-5}
     if [ "${baseline_kb:-0}" -gt 0 ] && [ "${kb:-0}" -gt $(( baseline_kb * ratio )) ]; then
         echo "[target-gc] target/ が baseline の ${ratio} 倍を超えました ($((kb / 1024)) MiB)"

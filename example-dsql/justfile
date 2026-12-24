@@ -92,7 +92,10 @@ _target-gc-guard:
     # du -s target は数秒かかるので 1 日 1 回に間引く
     [ $(( now - ${last_check:-0} )) -lt 86400 ] && exit 0
     kb=$(du -sk target 2>/dev/null | cut -f1)
-    sed -i "s/^last_check=.*/last_check=$now/" "$state"
+    # sed -i は GNU と BSD (macOS) で引数の形が違うので、3 行とも書き直す。一時ファイルに書いて
+    # mv で置き換える (直接上書きすると、並行する guard が空の状態を読んで target-gc を起動する)
+    printf 'baseline_kb=%s\nlast_gc=%s\nlast_check=%s\n' "${baseline_kb:-0}" "${last_gc:-0}" "$now" > "$state.$$" \
+        && mv "$state.$$" "$state"
     ratio=${TARGET_GC_RATIO:-5}
     if [ "${baseline_kb:-0}" -gt 0 ] && [ "${kb:-0}" -gt $(( baseline_kb * ratio )) ]; then
         echo "[target-gc] target/ が baseline の ${ratio} 倍を超えました ($((kb / 1024)) MiB)"
