@@ -146,11 +146,16 @@ def test_queueurl_access_denied_stops_only_for_own_container(monkeypatch, capsys
 
 
 @pytest.mark.parametrize("is_own", [True, False])
-def test_queueurl_other_errors(monkeypatch, is_own):
-    """queue が無いときは続け、他のエラーは他 container の queue でも止める。"""
+def test_queueurl_other_errors(monkeypatch, capsys, is_own):
+    """queue が無いときは警告して続け、他のエラーは他 container の queue でも止める。
+
+    SQS の権限がまったく無い role には、SQS は queue があっても「無い」と返す。
+    """
     assert _queueurls(monkeypatch, "QueueDoesNotExist", is_own=is_own) == {
         "worker": None
     }
+    captured = capsys.readouterr()
+    assert "dev-prj-pocket-web-worker" in captured.out + captured.err
     with pytest.raises(ClientError):
         _queueurls(monkeypatch, "RequestThrottled", is_own=is_own)
 

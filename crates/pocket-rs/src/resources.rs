@@ -227,10 +227,10 @@ async fn get_queueurls(
 /// queue の URL を引けなかったときの扱い (Python の `_get_queueurls` と同じ)。
 /// `Ok(None)` = URL の env を入れずに起動を続ける / `Err` = 起動を止める
 ///
-/// - queue が無い: 続ける
-/// - 他 container の queue の権限不足: 警告して続ける (container ごとに role を絞ると、
-///   使わない queue の権限が無いのは正常)
-/// - 自 container の queue の権限不足・他のエラー: 設定の誤りを顕在化させるため止める
+/// - queue が無い (SQS の権限が無い role では、あっても同じ応答になる): 警告して続ける
+/// - 他 container の queue の拒否 (AccessDenied。明示の Deny など): 警告して続ける
+///   (container ごとに role を絞ると、使わない queue の権限が無いのは正常)
+/// - 自 container の queue の拒否・他のエラー: 設定の誤りを顕在化させるため止める
 fn missing_queueurl(
     container_name: &str,
     queue_name: &str,
@@ -238,16 +238,13 @@ fn missing_queueurl(
     error: Option<&GetQueueUrlError>,
     detail: &str,
 ) -> Result<Option<String>> {
-    if error.is_some_and(|e| e.is_queue_does_not_exist()) {
-        warn!("Queue does not exist: {}", queue_name);
-        return Ok(None);
-    }
-    // 旧 query protocol と JSON protocol の 2 表記
+    let missing = error.is_some_and(|e| e.is_queue_does_not_exist());
     let code = error.and_then(|e| e.code());
-    let access_denied = matches!(code, Some("AccessDenied" | "AccessDeniedException"));
-    if !is_own && access_denied {
+    // 旧 query protocol と JSON protocol の 2 表記
+    let denied = !is_own && matches!(code, Some("AccessDenied" | "AccessDeniedException"));
+    if missing || denied {
         warn!(
-            "container '{}' の queue '{}' の URL を引く権限がありません ({})。\
+            "container '{}' の queue '{}' が無いか、URL を引く権限がありません ({})。\
              この queue の URL の環境変数は設定しません。",
             container_name,
             queue_name,

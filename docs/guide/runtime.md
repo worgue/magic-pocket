@@ -42,7 +42,7 @@ CloudFormation が Lambda 関数の環境変数として自動設定するため
 | `POCKET_{HANDLER}_HOST` | 自 container の各ハンドラーのホスト |
 | `POCKET_{HANDLER}_ENDPOINT` | 自 container の各ハンドラーの URL |
 | `POCKET_{HANDLER}_QUEUEURL` | 自 container の SQS キュー URL |
-| `POCKET_{CONTAINER}_{HANDLER}_HOST` / `_ENDPOINT` / `_QUEUEURL` | 全 container の各ハンドラー（他 container の参照用の修飾名）。他 container の `_QUEUEURL` は、Lambda の role にその queue の URL を引く権限（`sqs:GetQueueUrl`）が無ければ、警告を出して設定しない（起動は続く。自 container の queue の権限不足は起動エラー） |
+| `POCKET_{CONTAINER}_{HANDLER}_HOST` / `_ENDPOINT` / `_QUEUEURL` | 全 container の各ハンドラー（他 container の参照用の修飾名）。`_QUEUEURL` は、queue が見つからないか、他 container の queue の URL を引く権限（`sqs:GetQueueUrl`）が無ければ、警告を出して設定しない（起動は続く）。自 container の queue への拒否（`AccessDenied`）は起動エラー。SQS は権限の無い role にも「queue が無い」と答えることがあるので、`_QUEUEURL` が無いときは起動時の警告を確かめる |
 | `POCKET_CLOUDFRONT_{NAME}_DOMAIN` | CloudFront ディストリビューションのドメイン名 |
 | `POCKET_DSQL_ENDPOINT` | DSQL クラスターのエンドポイント |
 | `POCKET_DSQL_REGION` | DSQL クラスターのリージョン |

@@ -251,7 +251,8 @@ def _get_hosts(c_context: ContainerContext) -> dict[str, str | None]:
     return data
 
 
-# sqs:GetQueueUrl が権限不足のときの error code (旧 query protocol と JSON protocol)
+# sqs:GetQueueUrl が明示の Deny などで拒否されたときの error code (旧 query protocol と
+# JSON protocol)。SQS の権限がまったく無い role には、SQS は QueueDoesNotExist を返す
 _ACCESS_DENIED_CODES = ("AccessDenied", "AccessDeniedException")
 
 
@@ -260,9 +261,10 @@ def _get_queueurls(
 ) -> dict[str, str | None]:
     """SQS get_queue_url で queue URL を取得
 
-    他 container の queue は、権限が無ければ警告だけにして起動を続ける (container ごとに
-    role を絞ると、使わない queue の権限が無いのは正常)。自 container の queue の権限
-    不足は設定の誤りなので、そのまま起動を止める。
+    queue が無いとき (SQS の権限が無い role では、あっても同じ応答になる) は、
+    警告して続ける。拒否 (AccessDenied) は、他 container の queue なら同じく続け
+    (container ごとに role を絞ると、使わない queue の権限が無いのは正常)、自
+    container の queue なら設定の誤りなので、そのまま起動を止める。
     """
     data: dict[str, str | None] = {}
     # client は 1 つ作って使い回す (except 節での再生成はたまたま同一クラスに
@@ -273,15 +275,15 @@ def _get_queueurls(
             try:
                 res = sqs.get_queue_url(QueueName=handler.sqs.name)
                 data[key] = res["QueueUrl"]
-            except sqs.exceptions.QueueDoesNotExist:
-                data[key] = None
             except ClientError as e:
                 code = e.response.get("Error", {}).get("Code")
-                if is_own or code not in _ACCESS_DENIED_CODES:
+                missing = isinstance(e, sqs.exceptions.QueueDoesNotExist)
+                denied = not is_own and code in _ACCESS_DENIED_CODES
+                if not (missing or denied):
                     raise
                 echo.warning(
-                    "container '%s' の queue '%s' の URL を引く権限がありません (%s)。"
-                    " この queue の URL の環境変数は設定しません。"
+                    "container '%s' の queue '%s' が無いか、URL を引く権限が"
+                    "ありません (%s)。この queue の URL の環境変数は設定しません。"
                     % (c_context.name, handler.sqs.name, code)
                 )
                 data[key] = None

@@ -35,10 +35,12 @@
   request は、`allow_rules` の `path` では許可しなくなりました（次の判定へ進みます）。
 
 ### Changed
-- runtime は、**他の** container の SQS queue の URL を引く権限が無いとき、起動を止めずに警告を出し、その
-  queue の環境変数（`POCKET_<CONTAINER>_<HANDLER>_QUEUEURL`）を設定せずに続けるようになりました。権限を絞った
-  role に、使わない queue の `sqs:GetQueueUrl` を足す必要はありません。自分の container の queue の権限不足は、
-  今までどおり起動エラーになります。
+- runtime は、**他の** container の SQS queue の URL を引くのを SQS に拒否されたとき（`AccessDenied`）、起動を
+  止めずに警告を出し、その queue の環境変数（`POCKET_<CONTAINER>_<HANDLER>_QUEUEURL`）を設定せずに続ける
+  ようになりました。権限を絞った role に、使わない queue の `sqs:GetQueueUrl` を足す必要はありません。
+  自分の container の queue への拒否は、今までどおり起動エラーになります。
+- Python の runtime は、queue が見つからないときも警告を出すようになりました（起動は今までどおり続きます）。
+  SQS は、権限の無い role にも「queue が無い」と答えることがあります。
 - `[cloudfront.<name>.waf]` のある全ての stage で、次の deploy で WAF の stack が 1 回更新されます。
   - `path` のある `rate_limits` は、ルールの定義が変わるので、更新のときに集計がリセットされます。
   - **`rate_limits` の `path` に `//`・`/./`・`/../`・`%` を含む値を書いている場合は、deploy の前に、
