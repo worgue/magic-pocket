@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+from urllib.parse import unquote
+
 import pytest
 from pydantic import ValidationError
 
@@ -343,3 +347,43 @@ def test_context_maps_rate_limits():
     assert waf_ctx.rate_limits[1].action == "count"
     assert waf_ctx.rate_limits[1].path_positional_constraint == "STARTS_WITH"
     assert waf_ctx.rate_limits[1].path_search_string == "/a/"
+
+
+# ---------------------------------------------------------------------------
+# allow_rules の path で「崩れた書き方」を除く正規表現 (描画済みの template から読む)
+# ---------------------------------------------------------------------------
+
+_WAF_TEMPLATE_VECTOR = (
+    Path(__file__).parent
+    / "data/template_vectors/toml_vectors/cloudfront_full.prod"
+    / "waf.prod-cf-web-waf.yaml"
+)
+
+
+@pytest.mark.parametrize(
+    ("path", "excluded"),
+    [
+        ("/api/health", False),
+        ("/%61pi/health", False),
+        ("/api/v1.2/file.tar.gz", False),
+        ("/.well-known/security.txt", False),
+        ("/api/..name", False),
+        ("/api/%E3%81%82", False),
+        ("/api/health/../messages", True),
+        ("/messages/../api/health", True),
+        ("/api/health/..", True),
+        ("/api/./health", True),
+        ("/api/health/%2e%2e/messages", True),
+        ("/api/health/%252e%252e/messages", True),
+        ("/api/health/..%5Cmessages", True),
+        ("/api/health/%09", True),
+        ("/api/health/%7F", True),
+    ],
+)
+def test_waf_allow_rule_excludes_malformed_path(path: str, excluded: bool):
+    """WAF は URL_DECODE を 1 回してから正規表現と比べ、当たれば allow しない。"""
+    regexes = set(
+        re.findall(r"RegexString: '(.*)'", _WAF_TEMPLATE_VECTOR.read_text("utf-8"))
+    )
+    assert len(regexes) == 1
+    assert bool(re.search(regexes.pop(), unquote(path))) is excluded
