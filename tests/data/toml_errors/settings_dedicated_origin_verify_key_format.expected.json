@@ -1,0 +1,11 @@
+{
+  "context": {
+    "env": {},
+    "project_name_fallback": "vector-prj"
+  },
+  "input": "tests/data/toml_errors/settings_dedicated_origin_verify_key_format.toml",
+  "kind": "Value",
+  "message": "cloudfront.web: dedicated_origin_verify_secret には、secrets.pocket_key_format に {namespace} が必要です (今の書式: {stage}-{project})。",
+  "path": [],
+  "stage": "dev"
+}

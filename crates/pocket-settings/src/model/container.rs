@@ -208,15 +208,53 @@ impl Secrets {
     }
 }
 
-/// Lambda execution role に追加する IAM 設定
-#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
+/// `[dsql]` があるときに Lambda 実行 role へ付ける接続の権限
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DsqlAccess {
+    /// `dsql:DbConnectAdmin`
+    #[default]
+    Admin,
+    /// `dsql:DbConnect` (runtime が作る token も admin 以外の接続用になる)
+    Connect,
+    /// 付けない (権限だけを外す。endpoint の env と token の生成は admin と同じ)
+    None,
+}
+
+/// Lambda 実行 role の IAM 設定 (自動の権限の選択と、追加する権限)
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContainerIam {
+    /// false = `[s3]` があっても AmazonS3FullAccess を付けない
+    #[serde(default = "default_true")]
+    pub s3: bool,
+    /// false = apigateway の handler があっても AmazonRoute53FullAccess を付けない
+    #[serde(default = "default_true")]
+    pub route53: bool,
+    #[serde(default)]
+    pub dsql: DsqlAccess,
+    /// true = `[iam] external_roles` のとき、この container 専用の role
+    /// (`{external_role_prefix}lambda-role-<container 名>`) を使う
+    #[serde(default)]
+    pub dedicated_role: bool,
     #[serde(default)]
     pub managed_policy_arns: Vec<String>,
     /// key は PolicyName の suffix、value は PolicyDocument
     #[serde(default)]
     pub inline_policies: OrderedMap<AnyDict>,
+}
+
+impl Default for ContainerIam {
+    fn default() -> Self {
+        Self {
+            s3: true,
+            route53: true,
+            dsql: DsqlAccess::default(),
+            dedicated_role: false,
+            managed_policy_arns: Vec::new(),
+            inline_policies: OrderedMap::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]

@@ -13,13 +13,14 @@
 use std::collections::BTreeSet;
 
 use anyhow::{anyhow, bail, Result};
-use magic_pocket_settings::context::{Context, SecretsContext};
+use magic_pocket_settings::context::{ContainerContext, Context, SecretsContext};
 use magic_pocket_settings::model::{ManagedSecretSpec, ManagedSecretType};
 use serde::Serialize;
 use serde_json::Value as Json;
 
 use super::generate;
 use super::secret_store::{ManagedSecrets, SecretStore};
+use super::template_secrets::ORIGIN_VERIFY_SECRET_KEY;
 use crate::status::sink::Sink;
 
 /// 既に在る secret の扱い (Python 版の `ErrorLevel`)
@@ -64,19 +65,19 @@ impl<S: SecretStore> Mediator<'_, S> {
         if let Some(shared) = &self.ctx.secrets {
             self.create_store_secrets(sink, shared, exists).await?;
         }
-        for view in self.container_views() {
+        for (_, view) in self.container_stores() {
             self.create_store_secrets(sink, view, exists).await?;
         }
         Ok(())
     }
 
-    /// container store の view (container 名の昇順)
-    fn container_views(&self) -> Vec<&SecretsContext> {
+    /// container と、その container store の view (container 名の昇順)
+    fn container_stores(&self) -> Vec<(&ContainerContext, &SecretsContext)> {
         let mut containers: Vec<_> = self.ctx.container.iter().collect();
         containers.sort_by(|a, b| a.0.cmp(b.0));
         containers
             .into_iter()
-            .filter_map(|(_, c)| c.secrets.as_ref())
+            .filter_map(|(_, c)| Some((c, c.secrets.as_ref()?)))
             .collect()
     }
 
@@ -84,7 +85,8 @@ impl<S: SecretStore> Mediator<'_, S> {
     ///
     /// container store に無く旧パスにある key は、再生成せず値を引き継ぐ (SECRET_KEY を
     /// 作り直すと session / 署名 cookie が無効になる)。shared 宣言の現役 key は移行の
-    /// 残骸ではないので引き継ぎ元にしない
+    /// 残骸ではないので引き継ぎ元にしない。専用にした origin verify の secret も、共有の値を
+    /// 引き継がずに新しい値を作る (引き継ぐと、専用にしても他の cloudfront と同じ値になる)
     async fn inherit_legacy_secrets(&self, sink: &mut dyn Sink) -> Result<()> {
         let Some(shared) = &self.ctx.secrets else {
             return Ok(());
@@ -93,12 +95,15 @@ impl<S: SecretStore> Mediator<'_, S> {
         if legacy.is_empty() {
             return Ok(());
         }
-        for view in self.container_views() {
+        for (container, view) in self.container_stores() {
+            let dedicated =
+                |key: &String| container.dedicated_origin_verify && key == ORIGIN_VERIFY_SECRET_KEY;
             let stored = self.store.read(view).await?;
             let inherited: Vec<(&String, &Json)> = view
                 .managed
                 .keys()
                 .filter(|key| !stored.contains_key(*key) && !shared.managed.contains_key(key))
+                .filter(|key| !dedicated(key))
                 .filter_map(|key| legacy.get(key).map(|value| (key, value)))
                 .collect();
             if inherited.is_empty() {
@@ -299,7 +304,7 @@ mod tests {
 
     use super::*;
     use crate::deploy::testing::FakeStore;
-    use crate::stack::testing::context_from_toml;
+    use crate::stack::testing::{context_from_toml, vector_context};
     use crate::status::sink::{Stream, Style};
 
     #[derive(Default)]
@@ -594,5 +599,111 @@ dockerfile_path = "Dockerfile"
             }
         }
         out
+    }
+
+    const ISOLATION: &str = "toml_vectors/container_isolation.prod";
+    const ISO_SHARED: &str = "prod-iso-pocket";
+    const ISO_MCP: &str = "prod-iso-mcp-pocket";
+    const ISO_API: &str = "prod-iso-api-pocket";
+
+    fn origin_verify(store: &FakeStore, pocket_key: &str) -> Option<String> {
+        store
+            .secrets(pocket_key)
+            .get(ORIGIN_VERIFY_SECRET_KEY)
+            .map(|v| v.as_str().expect("文字列").to_string())
+    }
+
+    /// 専用の origin verify の secret は、共有の値を引き継がずに container ごとに作る。
+    /// 既にある共有の値は変えない
+    #[test]
+    fn test_dedicated_origin_verify_is_generated_per_container() {
+        let ctx = vector_context(ISOLATION);
+        let store = FakeStore::default().with(
+            ISO_SHARED,
+            json!({"SECRET_KEY": "s", ORIGIN_VERIFY_SECRET_KEY: "shared"}),
+        );
+        let (result, sink) = ensure(&ctx, &store);
+        result.expect("ensure");
+        let mcp = origin_verify(&store, ISO_MCP).expect("mcp");
+        let api = origin_verify(&store, ISO_API).expect("api");
+        assert_eq!((mcp.len(), api.len()), (64, 64));
+        assert_ne!(mcp, api);
+        assert_eq!(origin_verify(&store, ISO_SHARED).as_deref(), Some("shared"));
+        assert!(sink.0.is_empty(), "{:?}", sink.0);
+        // 作った後は書かない
+        store.calls.borrow_mut().clear();
+        ensure(&ctx, &store).0.expect("2 回目");
+        assert!(store.calls.borrow().is_empty(), "{:?}", store.calls);
+    }
+
+    /// 全部の cloudfront を専用にした project でも、共有の値は引き継がず、deploy の前には
+    /// 消さない (切り替わるまで旧 stack の Lambda が読む)。切り替えの後の掃除が消す
+    #[tokio::test]
+    async fn test_shared_origin_verify_residue_after_all_dedicated() {
+        let toml = r#"
+[general]
+region = "ap-southeast-1"
+project_name = "testprj"
+stages = ["prod"]
+
+[s3]
+
+[container.web]
+dockerfile_path = "Dockerfile"
+
+[container.web.handlers.wsgi]
+command = "a.b"
+apigateway = {}
+
+[cloudfront.web]
+dedicated_origin_verify_secret = true
+routes = [{ is_default = true, type = "lambda", handler = "web.wsgi" }]
+"#;
+        let ctx = context_from_toml(toml, "prod");
+        assert_eq!(
+            views(&ctx),
+            [
+                (SHARED.to_string(), vec![]),
+                (WEB.to_string(), vec![ORIGIN_VERIFY_SECRET_KEY.to_string()]),
+            ]
+        );
+        let store = FakeStore::default().with(SHARED, json!({ORIGIN_VERIFY_SECRET_KEY: "shared"}));
+        let mediator = Mediator {
+            ctx: &ctx,
+            store: &store,
+        };
+        mediator
+            .ensure_pocket_managed_secrets(&mut Recorder::default(), || Ok(ctx.clone()))
+            .await
+            .expect("ensure");
+        let own = origin_verify(&store, WEB).expect("web");
+        assert_ne!(own, "shared");
+        assert_eq!(origin_verify(&store, SHARED).as_deref(), Some("shared"));
+        crate::deploy::migrations::cleanup_legacy_secret_residue(
+            &ctx,
+            &store,
+            &crate::deploy::interaction::testing::FakePrompt::yes(),
+            &mut Recorder::default(),
+        )
+        .await
+        .expect("cleanup");
+        assert_eq!(origin_verify(&store, SHARED), None);
+        assert_eq!(origin_verify(&store, WEB), Some(own));
+    }
+
+    /// 利用者が別の key で宣言した `type = "origin_verify_secret"` は、専用の宣言とは
+    /// 関係なく、今までどおり旧共有パスの値を引き継ぐ
+    #[test]
+    fn test_user_declared_origin_verify_type_is_still_inherited() {
+        let toml = TWO_CONTAINERS.replace(
+            "WEB_ONLY = { type = \"spa_token_secret\" }",
+            "WEB_ONLY = { type = \"origin_verify_secret\" }",
+        );
+        assert_ne!(toml, TWO_CONTAINERS);
+        let ctx = context_from_toml(&toml, "prod");
+        let store =
+            FakeStore::default().with(SHARED, json!({"SECRET_KEY": "s", "WEB_ONLY": "legacy"}));
+        ensure(&ctx, &store).0.expect("ensure");
+        assert_eq!(store.secrets(WEB)["WEB_ONLY"], "legacy");
     }
 }

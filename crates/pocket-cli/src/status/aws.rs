@@ -257,10 +257,7 @@ impl<'a> AwsEvaluator<'a> {
         cf: &CloudFrontContext,
         sink: &mut dyn Sink,
     ) -> Result<String> {
-        if !cf.enable_origin_verify {
-            return Ok(String::new());
-        }
-        let Some(view) = self.ctx.secrets.as_ref() else {
+        let Some(view) = template_secrets::cloudfront_origin_verify_view(self.ctx, cf) else {
             return Ok(String::new());
         };
         let secrets = self.managed_secrets(view).await?.unwrap_or_default();
@@ -492,7 +489,7 @@ impl<'a> AwsEvaluator<'a> {
         if !c.use_origin_verify {
             return Ok(String::new());
         }
-        let secrets = match self.ctx.secrets.as_ref() {
+        let secrets = match template_secrets::container_origin_verify_view(self.ctx, c) {
             Some(view) => self.managed_secrets(view).await?.unwrap_or_default(),
             None => ManagedSecrets::new(),
         };
@@ -1115,5 +1112,70 @@ mod tests {
             inbound_alarm_lines(&outputs),
             ["  QueueAgeAlarmArn: arn:2", "  DeliveryDLQAlarmArn: arn:1"]
         );
+    }
+
+    /// CloudFront の secret header と container の authorizer の sha256 は、同じ store の値から
+    /// 出る (専用の cloudfront は container store、宣言しない側は共有の store)
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_dedicated_origin_verify_pairs_header_and_authorizer() {
+        use sha2::{Digest, Sha256};
+
+        use crate::status::sink::Recorded;
+        use crate::testing::cfn::FakeCfn;
+        use crate::testing::mock_sdk;
+        use crate::testing::secrets::FakeSecrets;
+
+        let mut toml = String::from(
+            "[general]\nregion = \"ap-northeast-1\"\nproject_name = \"iso\"\n\
+             stages = [\"prod\"]\n\n[s3]\n",
+        );
+        for name in ["mcp", "api", "web"] {
+            toml += &format!(
+                "\n[container.{name}]\ndockerfile_path = \"Dockerfile\"\n\n\
+                 [container.{name}.secrets]\nstore = \"ssm\"\n\n\
+                 [container.{name}.handlers.wsgi]\ncommand = \"a.b\"\napigateway = {{}}\n\n\
+                 [cloudfront.{name}]\ndedicated_origin_verify_secret = {}\n\
+                 routes = [{{ is_default = true, type = \"lambda\", handler = \"{name}.wsgi\" }}]\n",
+                name != "web"
+            );
+        }
+        let ctx = crate::stack::testing::context_from_toml(&toml, "prod");
+        let secrets = FakeSecrets::new();
+        for (store, value) in [
+            ("prod-iso-mcp-pocket", "of-mcp"),
+            ("prod-iso-api-pocket", "of-api"),
+            ("prod-iso-pocket", "of-shared"),
+        ] {
+            secrets.put_ssm(&format!("/{store}/POCKET_ORIGIN_VERIFY_SECRET"), value);
+        }
+        let mut rules = secrets.rules();
+        rules.extend(FakeCfn::new().rules());
+        let sdk = mock_sdk(&rules.iter().collect::<Vec<_>>());
+        let mut evaluator = AwsEvaluator::new(&ctx, sdk);
+        let mut sink = Recorded::default();
+        for (name, value) in [("mcp", "of-mcp"), ("api", "of-api"), ("web", "of-shared")] {
+            let cf = ctx.cloudfront.get(name).expect("cloudfront");
+            let body = evaluator
+                .cloudfront_template(cf, &mut sink)
+                .await
+                .expect("cloudfront")
+                .body;
+            assert!(
+                body.contains(&format!("HeaderValue: \"{value}\"")),
+                "{name}: {body}"
+            );
+            let c = ctx.container.get(name).expect("container");
+            let body = evaluator
+                .container_template_for_image(c, None, &mut sink)
+                .await
+                .expect("container")
+                .body;
+            let sha256 = hex::encode(Sha256::digest(value.as_bytes()));
+            assert!(
+                body.contains(&format!("\"ORIGIN_VERIFY_SHA256\": \"{sha256}\"")),
+                "{name}: {body}"
+            );
+        }
+        assert!(sink.0.is_empty(), "{:?}", sink.stderr());
     }
 }

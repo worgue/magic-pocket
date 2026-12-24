@@ -12,6 +12,7 @@ pub mod s3;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{path, SettingsError};
+use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -24,9 +25,9 @@ pub use cloudfront::{
     RedirectFrom, Route, RouteBuild, RouteType, StaticSource, Versioning,
 };
 pub use container::{
-    Alert, ApiGateway, BuildBackend, BuildConfig, Container, ContainerIam, LambdaHandler,
-    ManagedSecretSpec, ManagedSecretType, Platform, Secrets, Sqs, StoreType, UserSecretSpec,
-    UserSecretType,
+    Alert, ApiGateway, BuildBackend, BuildConfig, Container, ContainerIam, DsqlAccess,
+    LambdaHandler, ManagedSecretSpec, ManagedSecretType, Platform, Secrets, Sqs, StoreType,
+    UserSecretSpec, UserSecretType,
 };
 pub use db::{
     Backup, Dsql, DsqlBackupPlan, DsqlDailyRule, DsqlMonthlyRule, DsqlWeeklyRule, PasswordStrategy,
@@ -377,6 +378,17 @@ impl Settings {
         Ok(())
     }
 
+    /// 専用の origin verify の secret を使う container の名前
+    /// (cloudfront の `dedicated_origin_verify_secret` から導く。cloudfront と container が
+    /// 1:1 であることは検証済み)
+    pub fn dedicated_origin_verify_containers(&self) -> BTreeSet<&str> {
+        self.cloudfront
+            .values()
+            .filter(|cf| cf.dedicated_origin_verify_secret)
+            .flat_map(CloudFront::lambda_route_containers)
+            .collect()
+    }
+
     /// key を宣言している (container 名, spec)。container 名順
     pub fn managed_secret_owners(&self, key: &str) -> Vec<(&str, &ManagedSecretSpec)> {
         let mut owners: Vec<(&str, &ManagedSecretSpec)> = self
@@ -521,6 +533,7 @@ impl Settings {
                  (the origin to protect). S3-only distributions are already protected by OAC."
             ));
         }
+        self.check_cloudfront_dedicated_origin_verify(name, cf)?;
         // _check_cloudfront_waf_allow_rules
         if let Some(waf) = &cf.waf {
             let mut headers: Vec<&str> = waf
@@ -551,6 +564,52 @@ impl Settings {
                     }
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn check_cloudfront_dedicated_origin_verify(
+        &self,
+        name: &str,
+        cf: &CloudFront,
+    ) -> Result<(), String> {
+        if !cf.dedicated_origin_verify_secret {
+            return Ok(());
+        }
+        let label = format!("cloudfront.{name}: dedicated_origin_verify_secret");
+        let containers: Vec<&str> = cf.lambda_route_containers().into_iter().collect();
+        let container = match containers.as_slice() {
+            [] => return Err(format!("{label} には lambda route が必要です。")),
+            [one] => *one,
+            many => {
+                return Err(format!(
+                    "{label} は、lambda route が 1 つの container だけを指す cloudfront で\
+                     使えます (今の container: {})。",
+                    many.join(", ")
+                ))
+            }
+        };
+        for (other_name, other) in self.cloudfront.iter() {
+            if other_name != name && other.lambda_route_containers().contains(container) {
+                return Err(format!(
+                    "{label} の container '{container}' が cloudfront.{other_name} の \
+                     lambda route にも載っています。専用の secret を使う container は、\
+                     1 つの cloudfront だけに載せてください。"
+                ));
+            }
+        }
+        // 専用の値は container store に置く。共有の store と同じ場所になる書式では
+        // 値が分かれない (secrets の宣言が無いときの既定の書式は {namespace} を持つ)
+        let key_format = self
+            .container
+            .values()
+            .find_map(|c| c.secrets.as_ref())
+            .map(|s| s.pocket_key_format.as_str());
+        if let Some(key_format) = key_format.filter(|f| !f.contains("{namespace}")) {
+            return Err(format!(
+                "{label} には、secrets.pocket_key_format に {{namespace}} が必要です \
+                 (今の書式: {key_format})。"
+            ));
         }
         Ok(())
     }

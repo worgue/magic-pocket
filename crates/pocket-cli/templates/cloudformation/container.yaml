@@ -96,6 +96,9 @@ Resources:
           # {% if use_dsql %}
           "POCKET_DSQL_ENDPOINT": "{{ dsql_endpoint }}"
           "POCKET_DSQL_REGION": "{{ dsql_region }}"
+          # {% if iam.dsql == "connect" %}
+          "POCKET_DSQL_ACCESS": "connect"
+          # {% endif %}
           # {% endif %}
       # {% if vpc %}
       VpcConfig:

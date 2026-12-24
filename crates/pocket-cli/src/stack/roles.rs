@@ -17,7 +17,7 @@ use anyhow::{bail, Result};
 use magic_pocket_settings::context::{
     ContainerContext, Context, DsqlContext, InboundContext, RdsContext, SchedulerContext,
 };
-use magic_pocket_settings::model::{BuildBackend, PasswordStrategy, StoreType};
+use magic_pocket_settings::model::{BuildBackend, DsqlAccess, PasswordStrategy, StoreType};
 use serde_json::{json, Map, Value as Json};
 
 use crate::image_build::codebuild::Names as CodeBuildNames;
@@ -148,8 +148,13 @@ pub fn lambda_role(
     if let Some(rds) = rds {
         policies.extend(rds_policies(prefix, rds));
     }
-    if let Some(dsql) = dsql {
-        policies.insert(format!("{prefix}access-dsql"), dsql_policy(dsql));
+    let dsql_action = match ctx.iam.dsql {
+        DsqlAccess::Admin => Some("dsql:DbConnectAdmin"),
+        DsqlAccess::Connect => Some("dsql:DbConnect"),
+        DsqlAccess::None => None,
+    };
+    if let (Some(dsql), Some(action)) = (dsql, dsql_action) {
+        policies.insert(format!("{prefix}access-dsql"), dsql_policy(dsql, action));
     }
     policies.insert(
         format!("{prefix}access-cloudformation"),
@@ -167,8 +172,12 @@ pub fn lambda_role(
     }
 
     if ctx.external_roles {
+        let mut name = format!("{}lambda-role", ctx.external_role_prefix);
+        if ctx.iam.dedicated_role {
+            name = format!("{name}-{}", ctx.name);
+        }
         return RoleSpec {
-            name: format!("{}lambda-role", ctx.external_role_prefix),
+            name,
             service: "lambda.amazonaws.com".into(),
             managed_policy_arns: lambda_managed_policies(ctx),
             inline_policies: policies,
@@ -331,14 +340,14 @@ fn rds_policies(prefix: &str, rds: &RdsContext) -> Map<String, Json> {
     policies
 }
 
-/// DSQL に admin で接続する権限。cluster は pocket が付ける Name タグで絞る
-fn dsql_policy(dsql: &DsqlContext) -> Json {
+/// DSQL に接続する権限 (`action` = 接続の種類)。cluster は pocket が付ける Name タグで絞る
+fn dsql_policy(dsql: &DsqlContext, action: &str) -> Json {
     let resource = sub(format!(
         "arn:${{AWS::Partition}}:dsql:{}:${{AWS::AccountId}}:cluster/*",
         dsql.region
     ));
     policy(vec![allow_if(
-        &["dsql:DbConnectAdmin"],
+        &[action],
         vec![resource],
         json!({"StringEquals": {"aws:ResourceTag/Name": dsql.tag_name}}),
     )])
@@ -471,7 +480,8 @@ pub fn backup_role(name: &str, permissions_boundary: Option<&str>, external: boo
 /// 返す (Python の `stage_role_specs`)。AWS への問い合わせはしない。
 ///
 /// external_roles では role は種別単位なので、container ごとの Lambda / scheduler の定義を
-/// 同名で 1 つにまとめる (権限は和集合)。`codebuild_boundary_env` は
+/// 同名で 1 つにまとめる (権限は和集合)。`dedicated_role` の container の Lambda の role は
+/// 名前が別なので、まとめない。`codebuild_boundary_env` は
 /// `CODEBUILD_PERMISSIONS_BOUNDARY` の値
 pub fn stage_role_specs(
     ctx: &Context,
@@ -691,7 +701,7 @@ pub fn trusts_service(document: &Json, service: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::super::testing::{
-        pretty, read_json, repo_root, update_vectors, vector_dirs, write_text,
+        pretty, read_json, repo_root, update_vectors, vector_context, vector_dirs, write_text,
     };
     use super::*;
 
@@ -871,5 +881,89 @@ mod tests {
         assert!(!trusts_service(&deny, service));
         let star = json!({"Statement": [{"Effect": "Allow", "Principal": "*", "Action": "sts:AssumeRole"}]});
         assert!(!trusts_service(&star, service));
+    }
+
+    /// role の自動の managed policy の名前と、DSQL の接続の Action
+    fn auto_access(spec: &RoleSpec) -> (Vec<&str>, Vec<&str>) {
+        let managed = spec
+            .managed_policy_arns
+            .iter()
+            .filter_map(|arn| arn.rsplit('/').next())
+            .filter(|name| name.starts_with("Amazon"))
+            .collect();
+        let dsql = spec
+            .inline_policies
+            .iter()
+            .filter(|(name, _)| name.ends_with("access-dsql"))
+            .flat_map(|(_, doc)| doc["Statement"].as_array().expect("Statement"))
+            .flat_map(|statement| statement["Action"].as_array().expect("Action"))
+            .filter_map(Json::as_str)
+            .collect();
+        (managed, dsql)
+    }
+
+    fn find<'a>(specs: &'a [RoleSpec], name: &str) -> &'a RoleSpec {
+        specs
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap_or_else(|| panic!("role {name} がありません"))
+    }
+
+    /// `[container.<name>.iam]` の s3 / route53 / dsql は、その container の role だけに効く
+    #[test]
+    fn test_container_iam_selects_automatic_permissions() {
+        let ctx = vector_context("toml_vectors/container_isolation.prod");
+        let specs = stage_role_specs(&ctx, "123456789012", None).expect("roles");
+        let access = |name: &str| auto_access(find(&specs, name));
+        // s3 / route53 = false、dsql = "connect"。external_roles = false では dedicated_role は
+        // 名前を変えない
+        assert_eq!(
+            access("lambda-prod-iso-mcp-pocket"),
+            (vec![], vec!["dsql:DbConnect"])
+        );
+        // s3 = false、dsql = "none"
+        assert_eq!(
+            access("lambda-prod-iso-api-pocket"),
+            (vec!["AmazonRoute53FullAccess"], vec![])
+        );
+        // 宣言なし
+        assert_eq!(
+            access("lambda-prod-iso-web-pocket"),
+            (
+                vec![
+                    "AmazonS3FullAccess",
+                    "AmazonRoute53FullAccess",
+                    "AmazonSQSFullAccess"
+                ],
+                vec!["dsql:DbConnectAdmin"]
+            )
+        );
+    }
+
+    /// external_roles の dedicated_role は container 専用の role を使い、共用の role の権限の
+    /// 和に、その container の分は入らない
+    #[test]
+    fn test_dedicated_role_is_separate_from_shared_external_role() {
+        let ctx = vector_context("toml_vectors/container_isolation.dev");
+        let specs = stage_role_specs(&ctx, "123456789012", None).expect("roles");
+        let shared = find(&specs, "dev-iso-platform-lambda-role");
+        let dedicated = find(&specs, "dev-iso-platform-lambda-role-mcp");
+        assert!(shared.external && dedicated.external);
+        assert_eq!(auto_access(dedicated), (vec![], vec!["dsql:DbConnect"]));
+        let (managed, dsql) = auto_access(shared);
+        assert!(managed.contains(&"AmazonS3FullAccess"), "{managed:?}");
+        assert_eq!(dsql, ["dsql:DbConnectAdmin"]);
+        // secret も互いに読めない
+        let secrets = |spec: &RoleSpec| {
+            let doc = &spec.inline_policies["dev-iso-pocket-access-secretsmanager"];
+            doc["Statement"].to_string()
+        };
+        assert!(!secrets(shared).contains("dev-iso-mcp-pocket"));
+        assert!(secrets(dedicated).contains("dev-iso-mcp-pocket"));
+        assert!(!secrets(dedicated).contains("dev-iso-pocket-"));
+        // handler と authorizer の Role は専用の role を指す
+        let mcp = ctx.container.get("mcp").expect("mcp");
+        let role = super::super::container::lambda_role(mcp, None, ctx.dsql.as_ref());
+        assert_eq!(role.name, dedicated.name);
     }
 }

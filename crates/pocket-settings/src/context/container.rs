@@ -3,7 +3,9 @@
 use serde::Serialize;
 
 use super::general::{DjangoContext, InboundContext, InboundRuntimeConfig, VpcContext};
-use crate::model::{BuildBackend, ManagedSecretSpec, Platform, StoreType, UserSecretSpec};
+use crate::model::{
+    BuildBackend, DsqlAccess, ManagedSecretSpec, Platform, StoreType, UserSecretSpec,
+};
 use crate::types::{AnyDict, OrderedMap};
 
 #[derive(Debug, Clone, Serialize)]
@@ -84,6 +86,11 @@ pub struct BuildContext {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ContainerIamContext {
+    /// `[dsql]` があるときに付ける接続の権限 (s3 / route53 の宣言は `use_s3` /
+    /// `use_route53` に反映済み)
+    pub dsql: DsqlAccess,
+    /// external_roles のとき、この container 専用の role を使うか
+    pub dedicated_role: bool,
     pub managed_policy_arns: Vec<String>,
     pub inline_policies: OrderedMap<AnyDict>,
 }
@@ -127,6 +134,9 @@ pub struct ContainerContext {
     /// `use_origin_verify` のときだけ
     pub origin_verify_function_name: String,
     pub origin_verify_log_group_name: String,
+    /// origin verify の secret が container store (`secrets`) にあるか (cloudfront の
+    /// `dedicated_origin_verify_secret`)。false なら shared store
+    pub dedicated_origin_verify: bool,
     // computed ([`Self::refresh_computed`] で確定する)
     pub use_origin_verify: bool,
     pub lambda_architecture: String,

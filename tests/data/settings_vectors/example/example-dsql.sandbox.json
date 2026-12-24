@@ -9,6 +9,7 @@
     "cloudfront": {
       "web": {
         "basic_auth": null,
+        "dedicated_origin_verify_secret": false,
         "domain": "dsql.sandbox.magic-pocket.example.com",
         "enable_origin_verify": false,
         "hosted_zone_id_override": null,
@@ -131,8 +132,12 @@
           }
         },
         "iam": {
+          "dedicated_role": false,
+          "dsql": "admin",
           "inline_policies": {},
-          "managed_policy_arns": []
+          "managed_policy_arns": [],
+          "route53": true,
+          "s3": true
         },
         "permissions_boundary": null,
         "platform": "linux/amd64",
@@ -264,6 +269,7 @@
     "cloudfront": {
       "web": {
         "basic_auth": null,
+        "dedicated_origin_verify_secret": false,
         "domain": "dsql.sandbox.magic-pocket.example.com",
         "enable_origin_verify": false,
         "hosted_zone_id_override": null,
@@ -386,8 +392,12 @@
           }
         },
         "iam": {
+          "dedicated_role": false,
+          "dsql": "admin",
           "inline_policies": {},
-          "managed_policy_arns": []
+          "managed_policy_arns": [],
+          "route53": true,
+          "s3": true
         },
         "permissions_boundary": null,
         "platform": "linux/amd64",

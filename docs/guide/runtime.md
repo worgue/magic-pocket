@@ -42,11 +42,11 @@ CloudFormation が Lambda 関数の環境変数として自動設定するため
 | `POCKET_{HANDLER}_HOST` | 自 container の各ハンドラーのホスト |
 | `POCKET_{HANDLER}_ENDPOINT` | 自 container の各ハンドラーの URL |
 | `POCKET_{HANDLER}_QUEUEURL` | 自 container の SQS キュー URL |
-| `POCKET_{CONTAINER}_{HANDLER}_HOST` / `_ENDPOINT` / `_QUEUEURL` | 全 container の各ハンドラー（他 container の参照用の修飾名） |
+| `POCKET_{CONTAINER}_{HANDLER}_HOST` / `_ENDPOINT` / `_QUEUEURL` | 全 container の各ハンドラー（他 container の参照用の修飾名）。他 container の `_QUEUEURL` は、Lambda の role にその queue の URL を引く権限（`sqs:GetQueueUrl`）が無ければ、警告を出して設定しない（起動は続く。自 container の queue の権限不足は起動エラー） |
 | `POCKET_CLOUDFRONT_{NAME}_DOMAIN` | CloudFront ディストリビューションのドメイン名 |
 | `POCKET_DSQL_ENDPOINT` | DSQL クラスターのエンドポイント |
 | `POCKET_DSQL_REGION` | DSQL クラスターのリージョン |
-| `POCKET_DSQL_TOKEN` | DSQL IAM 認証トークン（`set_envs()` 呼び出し時に生成） |
+| `POCKET_DSQL_TOKEN` | DSQL IAM 認証トークン（`set_envs()` 呼び出し時に生成）。admin の接続用。[`dsql = "connect"`](configuration.md#container-iam-dsql) の container では admin 以外の接続用 |
 | `DATABASE_URL` | RDS 構成時、認証情報（Secrets Manager / SSM）から実行時に構築される接続 URL |
 | シークレットキー | Secrets Manager / SSM のシークレット値 |
 

@@ -325,9 +325,17 @@ def external_role_names(settings: Settings) -> dict[str, str]:
     無ければ [general] namespace) に固定し、互換を保つ。構成で使わない種別
     (schedule の無い stage の scheduler 等) も常に含める (使わない role を先に
     作っておいて構わない)。
+
+    `[container.<name>.iam] dedicated_role = true` の container は、専用の Lambda
+    実行 role `{prefix}lambda-role-<name>` を key `lambda:<name>` で足す (container
+    名の昇順)。
     """
     prefix = settings.external_role_prefix
-    return {kind: f"{prefix}{kind}-role" for kind in EXTERNAL_ROLE_KINDS}
+    names = {kind: f"{prefix}{kind}-role" for kind in EXTERNAL_ROLE_KINDS}
+    for name in sorted(settings.container):
+        if settings.container[name].iam.dedicated_role:
+            names[f"lambda:{name}"] = f"{prefix}lambda-role-{name}"
+    return names
 
 
 def _enabled_groups(settings: Settings) -> list[str]:

@@ -1,0 +1,11 @@
+{
+  "context": {
+    "env": {},
+    "project_name_fallback": "vector-prj"
+  },
+  "input": "tests/data/toml_errors/settings_dedicated_origin_verify_two_containers.toml",
+  "kind": "Value",
+  "message": "cloudfront.web: dedicated_origin_verify_secret は、lambda route が 1 つの container だけを指す cloudfront で使えます (今の container: api, app)。",
+  "path": [],
+  "stage": "dev"
+}

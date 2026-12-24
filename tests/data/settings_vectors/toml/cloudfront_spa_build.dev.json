@@ -9,6 +9,7 @@
     "cloudfront": {
       "web": {
         "basic_auth": null,
+        "dedicated_origin_verify_secret": false,
         "domain": null,
         "enable_origin_verify": false,
         "hosted_zone_id_override": null,
@@ -135,6 +136,7 @@
     "cloudfront": {
       "web": {
         "basic_auth": null,
+        "dedicated_origin_verify_secret": false,
         "domain": null,
         "enable_origin_verify": false,
         "hosted_zone_id_override": null,

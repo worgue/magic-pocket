@@ -202,16 +202,20 @@ impl<'a> Builder<'a> {
     }
 
     /// `_injected_managed_specs`。`container` を渡すと、その container の view に載せるもの
-    /// だけを返す (origin verify は、lambda route に載った handler を持つ container だけ)
+    /// だけを返す (origin verify は、lambda route に載った handler を持つ container だけ)。
+    /// 専用の origin verify の secret を使う container の分は、ここではなく container store の
+    /// view に入れる ([`Self::container_secrets`])
     fn injected_managed_specs(
         &self,
         container: Option<&str>,
     ) -> Result<OrderedMap<ManagedSecretSpec>, ContextError> {
         let mut injected = OrderedMap::default();
+        let dedicated = self.s.dedicated_origin_verify_containers();
         let mut on_route = false;
         for reference in self.lambda_route_handlers() {
             let (c_name, _) = parse_handler_ref(reference)?;
-            on_route |= container.is_none_or(|name| name == c_name);
+            on_route |=
+                container.is_none_or(|name| name == c_name) && !dedicated.contains(c_name.as_str());
         }
         if on_route {
             injected.insert(
@@ -347,10 +351,13 @@ impl<'a> Builder<'a> {
         name: &str,
         c: &Container,
     ) -> Result<Option<SecretsContext>, ContextError> {
-        let Some(secrets) = &c.secrets else {
-            return Ok(None);
+        let dedicated = self.s.dedicated_origin_verify_containers().contains(name);
+        let secrets = match &c.secrets {
+            Some(secrets) => secrets.clone(),
+            None if dedicated => self.project_secrets_base(),
+            None => return Ok(None),
         };
-        let own_managed = OrderedMap(
+        let mut own_managed = OrderedMap(
             secrets
                 .managed
                 .iter()
@@ -358,6 +365,12 @@ impl<'a> Builder<'a> {
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
         );
+        if dedicated {
+            own_managed.insert(
+                ORIGIN_VERIFY_SECRET_KEY,
+                managed_spec(ManagedSecretType::OriginVerifySecret),
+            );
+        }
         if own_managed.is_empty()
             && secrets.extra_resources.is_empty()
             && !secrets.require_list_secrets
@@ -426,7 +439,12 @@ impl<'a> Builder<'a> {
             .values()
             .filter_map(|c| c.secrets.as_ref())
             .collect();
-        if declared.is_empty() && injected.is_empty() {
+        // 専用の origin verify だけのときも空の view を返す (専用にする前に作った共有の値を
+        // 掃除・destroy できるようにする)
+        if declared.is_empty()
+            && injected.is_empty()
+            && self.s.dedicated_origin_verify_containers().is_empty()
+        {
             return Ok(None);
         }
         let mut managed: OrderedMap<ManagedSecretSpec> = OrderedMap::default();
@@ -587,9 +605,9 @@ impl<'a> Builder<'a> {
             resource_prefix,
             ecr_name_overridden: c.ecr_name.is_some(),
             promote_commit_hash: None,
-            use_s3: self.s.s3.is_some(),
+            use_s3: self.s.s3.is_some() && c.iam.s3,
             use_ses: self.s.ses.is_some(),
-            use_route53,
+            use_route53: use_route53 && c.iam.route53,
             use_sqs,
             use_efs: efs.is_some(),
             permissions_boundary: self
@@ -597,6 +615,8 @@ impl<'a> Builder<'a> {
                 .or_else(|| c.permissions_boundary.clone().filter(|b| !b.is_empty()))
                 .or_else(|| c.permissions_boundary.clone()),
             iam: ContainerIamContext {
+                dsql: c.iam.dsql,
+                dedicated_role: c.iam.dedicated_role,
                 managed_policy_arns: c.iam.managed_policy_arns.clone(),
                 inline_policies: c.iam.inline_policies.clone(),
             },
@@ -612,6 +632,7 @@ impl<'a> Builder<'a> {
             },
             origin_verify_log_group_name: format!("/aws/lambda/{origin_verify_function_name}"),
             origin_verify_function_name,
+            dedicated_origin_verify: self.s.dedicated_origin_verify_containers().contains(name),
             use_origin_verify: false,
             lambda_architecture: String::new(),
             allowed_sm_resources: Vec::new(),

@@ -1,6 +1,7 @@
 //! `[cloudfront.<name>]` 一式 (Python の `CloudFront` / `Route` / `StaticSource` /
 //! `RouteBuild` / `RedirectFrom` / `CloudFrontWaf*`)。
 
+use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -524,6 +525,22 @@ pub struct CloudFront {
     /// 常に origin verify が働く)
     #[serde(default)]
     pub enable_origin_verify: bool,
+    /// origin へ付ける secret header の値を、この cloudfront と lambda route の container
+    /// だけのものにする (値は container store に置く)
+    #[serde(default)]
+    pub dedicated_origin_verify_secret: bool,
+}
+
+impl CloudFront {
+    /// lambda route が指す container の名前 (重複なし・名前順)
+    pub(crate) fn lambda_route_containers(&self) -> BTreeSet<&str> {
+        self.routes
+            .iter()
+            .filter(|r| r.r#type == RouteType::Lambda)
+            .filter_map(|r| r.handler.as_deref())
+            .map(|reference| reference.split('.').next().unwrap_or(reference))
+            .collect()
+    }
 }
 
 /// route の path_pattern から CFn 論理 ID 用の名前を導出する (Python の

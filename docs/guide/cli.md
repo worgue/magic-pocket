@@ -583,7 +583,7 @@ pocket permissions roles --stage=prod --account-id=123456789012
 pocket permissions role-names --stage=prod
 ```
 
-`list` と `role-names` は pocket.toml だけを読み、AWS には接続しません。`roles` は `--account-id` を省略すると `sts:GetCallerIdentity` で account を取得します。
+`role-names` は種別ごとの role 名を出し、`[container.<name>.iam] dedicated_role = true` の container があれば `lambda:<container 名>` の項目を足します。`list` と `role-names` は pocket.toml だけを読み、AWS には接続しません。`roles` は `--account-id` を省略すると `sts:GetCallerIdentity` で account を取得します。
 
 `roles` は [`pocket context`](#pocket-context) と同じく、Context を組むときに `domain` の hosted zone を引きます。
 

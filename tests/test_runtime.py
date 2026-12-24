@@ -2,9 +2,11 @@ import os
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 from moto import mock_aws
 
 import pocket.runtime as runtime
+from pocket.context import Context
 from pocket.django.runtime import get_django_settings
 from pocket.runtime import _pocket_secret_to_envs, get_secrets, refresh_dsql_token
 from pocket.settings import ManagedSecretSpec, Settings
@@ -62,6 +64,95 @@ def test_refresh_dsql_token_regenerates(monkeypatch):
     assert calls["service"] == "dsql"
     assert calls["region_name"] == "ap-northeast-1"
     assert calls["token_args"] == ("abc.dsql.ap-northeast-1.on.aws", "ap-northeast-1")
+
+
+@pytest.mark.parametrize(
+    "access,action",
+    [(None, "DbConnectAdmin"), ("connect", "DbConnect")],
+)
+def test_dsql_token_kind_follows_access_env(monkeypatch, access, action):
+    """token の種類は POCKET_DSQL_ACCESS で決まる (初回の生成と refresh の両方)。
+
+    token は手元の署名だけで作られるので、実物の client で Action を確かめる。
+    """
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+    monkeypatch.setenv("POCKET_DSQL_ENDPOINT", "abc.dsql.ap-northeast-1.on.aws")
+    monkeypatch.setenv("POCKET_DSQL_REGION", "ap-northeast-1")
+    monkeypatch.setenv("POCKET_DSQL_TOKEN", "old-token")
+    if access is None:
+        monkeypatch.delenv("POCKET_DSQL_ACCESS", raising=False)
+    else:
+        monkeypatch.setenv("POCKET_DSQL_ACCESS", access)
+    for generate in (runtime._set_dsql_token, refresh_dsql_token):
+        token = generate()
+        assert token is not None
+        assert f"Action={action}&" in token
+        assert os.environ["POCKET_DSQL_TOKEN"] == token
+
+
+class _FakeSqs:
+    """GetQueueUrl が決まった error code で失敗する SQS client"""
+
+    class exceptions:
+        class QueueDoesNotExist(ClientError):
+            pass
+
+    def __init__(self, code: str) -> None:
+        self.code = code
+
+    def get_queue_url(self, **kwargs: str):
+        response = {"Error": {"Code": self.code, "Message": "denied"}}
+        if self.code == "QueueDoesNotExist":
+            raise self.exceptions.QueueDoesNotExist(response, "GetQueueUrl")  # type: ignore
+        raise ClientError(response, "GetQueueUrl")  # type: ignore
+
+
+def _queueurls(monkeypatch, code: str, *, is_own: bool):
+    data = {
+        "general": {
+            "region": "ap-northeast-1",
+            "project_name": "prj",
+            "stages": ["dev"],
+        },
+        "stage": "dev",
+        "container": {
+            "web": {
+                "dockerfile_path": "Dockerfile",
+                "handlers": {
+                    "worker": {
+                        "command": "app",
+                        "sqs": {"dead_letter_alert": {"enabled": False}},
+                    }
+                },
+            }
+        },
+    }
+    context = Context.from_settings(Settings.model_validate(data))
+    monkeypatch.setattr(runtime.boto3, "client", lambda service: _FakeSqs(code))
+    return runtime._get_queueurls(context.container["web"], is_own=is_own)
+
+
+@pytest.mark.parametrize("code", ["AccessDenied", "AccessDeniedException"])
+def test_queueurl_access_denied_stops_only_for_own_container(monkeypatch, capsys, code):
+    """権限不足は、他 container の queue なら警告だけ、自 container なら止める。"""
+    assert _queueurls(monkeypatch, code, is_own=False) == {"worker": None}
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+    assert "dev-prj-pocket-web-worker" in output
+    assert code in output
+    with pytest.raises(ClientError):
+        _queueurls(monkeypatch, code, is_own=True)
+
+
+@pytest.mark.parametrize("is_own", [True, False])
+def test_queueurl_other_errors(monkeypatch, is_own):
+    """queue が無いときは続け、他のエラーは他 container の queue でも止める。"""
+    assert _queueurls(monkeypatch, "QueueDoesNotExist", is_own=is_own) == {
+        "worker": None
+    }
+    with pytest.raises(ClientError):
+        _queueurls(monkeypatch, "RequestThrottled", is_own=is_own)
 
 
 def test_pocket_secret_to_envs_rsa_options_default():

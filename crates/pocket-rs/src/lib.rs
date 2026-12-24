@@ -108,6 +108,8 @@ fn resolve_stage(stage: Option<&str>) -> String {
 /// 接続を張る直前に本関数を呼ぶと、最新トークンで再接続でき、期限切れトークンに
 /// よる認証失敗を避けられる。新規接続には戻り値のトークンをそのまま使うこと
 /// (env 経由の受け渡しは他スレッドが env を読む構成では推奨しない)。
+/// `[container.<name>.iam] dsql = "connect"` の container (POCKET_DSQL_ACCESS = connect)
+/// では admin 以外の接続用のトークンを作る。
 /// DSQL 未設定 (POCKET_DSQL_ENDPOINT / POCKET_DSQL_REGION が無い) 場合は
 /// Ok(None) を返す。
 pub async fn refresh_dsql_token() -> Result<Option<String>> {
@@ -121,27 +123,40 @@ pub async fn refresh_dsql_token() -> Result<Option<String>> {
     };
 
     let sdk_config = aws_config::load_defaults(aws_config::BehaviorVersion::latest()).await;
+    let token = dsql_token(&sdk_config, &endpoint, region).await?;
+
+    info!("DSQL auth token generated for {}", endpoint);
+    unsafe {
+        std::env::set_var("POCKET_DSQL_TOKEN", &token);
+    }
+    Ok(Some(token))
+}
+
+/// 接続の種類 (POCKET_DSQL_ACCESS) に合わせた IAM 認証トークンを作る (手元の署名だけで、
+/// AWS は呼ばない)
+async fn dsql_token(
+    sdk_config: &aws_config::SdkConfig,
+    endpoint: &str,
+    region: String,
+) -> Result<String> {
     let signer = aws_sdk_dsql::auth_token::AuthTokenGenerator::new(
         aws_sdk_dsql::auth_token::Config::builder()
-            .hostname(&endpoint)
+            .hostname(endpoint)
             .region(aws_config::Region::new(region))
             .build()
             .map_err(|e| {
                 error::PocketError::Dsql(aws_sdk_dsql::error::DisplayErrorContext(&*e).to_string())
             })?,
     );
-    let token = signer
-        .db_connect_admin_auth_token(&sdk_config)
-        .await
-        .map_err(|e| {
-            error::PocketError::Dsql(aws_sdk_dsql::error::DisplayErrorContext(&*e).to_string())
-        })?;
-
-    info!("DSQL auth token generated for {}", endpoint);
-    unsafe {
-        std::env::set_var("POCKET_DSQL_TOKEN", token.as_str());
+    let token = if std::env::var("POCKET_DSQL_ACCESS").as_deref() == Ok("connect") {
+        signer.db_connect_auth_token(sdk_config).await
+    } else {
+        signer.db_connect_admin_auth_token(sdk_config).await
     }
-    Ok(Some(token.as_str().to_string()))
+    .map_err(|e| {
+        error::PocketError::Dsql(aws_sdk_dsql::error::DisplayErrorContext(&*e).to_string())
+    })?;
+    Ok(token.as_str().to_string())
 }
 
 /// POCKET_DSQL_ENDPOINT があれば IAM 認証トークンを生成して POCKET_DSQL_TOKEN にセット
@@ -163,6 +178,7 @@ mod tests {
             std::env::remove_var("POCKET_DSQL_ENDPOINT");
             std::env::remove_var("POCKET_DSQL_REGION");
             std::env::remove_var("POCKET_DSQL_TOKEN");
+            std::env::remove_var("POCKET_DSQL_ACCESS");
         }
     }
 
@@ -191,6 +207,37 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let token = rt.block_on(refresh_dsql_token()).unwrap();
         assert_eq!(token, None);
+        clear_dsql_env();
+    }
+
+    #[test]
+    fn test_dsql_token_kind_follows_access_env() {
+        // token は手元の署名だけで作られ、接続の種類が Action に入る
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_dsql_env();
+        let credentials =
+            aws_sdk_dsql::config::Credentials::new("AKID", "secret", None, None, "test");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let sdk_config = rt.block_on(
+            aws_config::defaults(aws_config::BehaviorVersion::latest())
+                .region("ap-northeast-1")
+                .credentials_provider(credentials)
+                .load(),
+        );
+        let token = || {
+            rt.block_on(dsql_token(
+                &sdk_config,
+                "example.dsql.ap-northeast-1.on.aws",
+                "ap-northeast-1".to_string(),
+            ))
+            .unwrap()
+        };
+        // 既定は admin
+        assert!(token().contains("Action=DbConnectAdmin&"));
+        unsafe {
+            std::env::set_var("POCKET_DSQL_ACCESS", "connect");
+        }
+        assert!(token().contains("Action=DbConnect&"));
         clear_dsql_env();
     }
 }

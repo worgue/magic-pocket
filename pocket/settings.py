@@ -349,13 +349,35 @@ class Secrets(BaseModel):
 
 
 class ContainerIam(BaseModel):
-    """Lambda execution role に追加注入する IAM 設定。
+    """Lambda 実行 role の IAM 設定。
 
-    built-in な service flag (`use_s3` 等) や `secrets.allowed_*_resources` で
-    カバーできない権限を、ユーザーが宣言的に与えるための逃げ道。
+    `[s3]` / `[dsql]` / apigateway の宣言から自動で付く権限を container ごとに外す
+    (`s3` / `route53` / `dsql`) ことと、自動の権限や `secrets.extra_resources` で
+    足りない権限を足す (`managed_policy_arns` / `inline_policies`) ことができる。
     """
 
     model_config = ConfigDict(extra="forbid", strict=True)
+
+    s3: bool = True
+    """false = `[s3]` があっても AmazonS3FullAccess を付けない。"""
+
+    route53: bool = True
+    """false = apigateway の handler があっても AmazonRoute53FullAccess を付けない。"""
+
+    dsql: Literal["admin", "connect", "none"] = "admin"
+    """`[dsql]` があるときに付ける接続の権限。
+
+    admin = dsql:DbConnectAdmin / connect = dsql:DbConnect (runtime が作る
+    POCKET_DSQL_TOKEN も admin 以外の接続用になる) / none = 付けない (権限だけを外す。
+    endpoint の env と token の生成は admin と同じ)。
+    """
+
+    dedicated_role: bool = False
+    """true = `[iam] external_roles` のとき、この container 専用の role
+    ({external_role_prefix}lambda-role-<container 名>) を使う。
+
+    external_roles = false では何も変わらない (元から container ごとに別の role)。
+    """
 
     managed_policy_arns: list[str] = []
     """LambdaRole の ManagedPolicyArns に追加する AWS managed policy ARN の list。"""
@@ -1514,6 +1536,11 @@ class CloudFront(BaseModel):
     # Lambda authorizer でその header を検証する (直接の経路を開けるのは handler の
     # `apigateway = { allow_direct = true }`)。
     enable_origin_verify: bool = False
+    # origin へ付ける secret header の値を、この cloudfront と lambda route の
+    # container だけのものにする (既定は project × stage で 1 つの値)。値は同じ key 名の
+    # まま container store に置く。lambda route が指す container は 1 つだけで、その
+    # container が他の cloudfront の lambda route に載っていないことが要る。
+    dedicated_origin_verify_secret: bool = False
 
     @model_validator(mode="after")
     def check_domain_redirect_from(self):
@@ -1864,6 +1891,28 @@ class Settings(BaseModel):
         format_vars["namespace"] = f"{name}-{format_vars['namespace']}"
         return format_vars
 
+    def dedicated_origin_verify_containers(self) -> set[str]:
+        """専用の origin verify の secret を使う container の名前。
+
+        cloudfront の `dedicated_origin_verify_secret` から導く。cloudfront と
+        container が 1:1 であることは _check_cloudfront_dedicated_origin_verify で
+        検証済み。
+        """
+        return {
+            container
+            for cf in self.cloudfront.values()
+            if cf.dedicated_origin_verify_secret
+            for container in self._lambda_route_containers(cf)
+        }
+
+    def _lambda_route_containers(self, cf: CloudFront) -> set[str]:
+        """cloudfront の lambda route が指す container の名前。"""
+        return {
+            parse_handler_ref(route.handler)[0]
+            for route in cf.routes
+            if route.type == "lambda" and route.handler
+        }
+
     def managed_secret_owners(self, key: str) -> list[tuple[str, ManagedSecretSpec]]:
         """key を宣言している (container 名, spec) の一覧 (container 名順)。"""
         owners: list[tuple[str, ManagedSecretSpec]] = []
@@ -1999,6 +2048,7 @@ class Settings(BaseModel):
         self._check_cloudfront_basic_auth(name, cf)
         self._check_cloudfront_secret_ref_uniqueness(name, cf)
         self._check_cloudfront_origin_verify(name, cf)
+        self._check_cloudfront_dedicated_origin_verify(name, cf)
         self._check_cloudfront_waf_allow_rules(name, cf)
 
     def _check_cloudfront_secret_ref_uniqueness(self, name: str, cf: CloudFront):
@@ -2066,6 +2116,43 @@ class Settings(BaseModel):
                 f"cloudfront.{name}: enable_origin_verify requires at least one "
                 f"lambda route (the origin to protect). S3-only distributions are "
                 f"already protected by OAC."
+            )
+
+    def _check_cloudfront_dedicated_origin_verify(self, name: str, cf: CloudFront):
+        if not cf.dedicated_origin_verify_secret:
+            return
+        label = f"cloudfront.{name}: dedicated_origin_verify_secret"
+        containers = sorted(self._lambda_route_containers(cf))
+        if not containers:
+            raise ValueError(f"{label} には lambda route が必要です。")
+        if len(containers) > 1:
+            raise ValueError(
+                f"{label} は、lambda route が 1 つの container だけを指す cloudfront で"
+                f"使えます (今の container: {', '.join(containers)})。"
+            )
+        container = containers[0]
+        for other_name, other in self.cloudfront.items():
+            if other_name == name:
+                continue
+            # 他の cloudfront は検証前のこともあるので、参照の形が正しい前提を置かない
+            if any(
+                route.type == "lambda"
+                and (route.handler or "").split(".", 1)[0] == container
+                for route in other.routes
+            ):
+                raise ValueError(
+                    f"{label} の container '{container}' が "
+                    f"cloudfront.{other_name} の lambda route にも載っています。"
+                    f"専用の secret を使う container は、1 つの cloudfront だけに"
+                    f"載せてください。"
+                )
+        # 専用の値は container store に置く。共有の store と同じ場所になる書式では
+        # 値が分かれない
+        key_format = self.project_secrets_base().pocket_key_format
+        if "{namespace}" not in key_format:
+            raise ValueError(
+                f"{label} には、secrets.pocket_key_format に {{namespace}} が必要です "
+                f"(今の書式: {key_format})。"
             )
 
     @model_validator(mode="after")

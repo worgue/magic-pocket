@@ -55,7 +55,9 @@ pub enum PermissionsCommand {
     ///
     /// AWS には問い合わせない。規則は `{stage}-{project}-{namespace}-{kind}-role` (namespace は
     /// [iam] namespace、無ければ [general] namespace) で、互換を保つ公開仕様。使わない種別も
-    /// 常に出す。
+    /// 常に出す。container.<name>.iam の dedicated_role = true の container は、専用の
+    /// Lambda 実行 role `{stage}-{project}-{namespace}-lambda-role-<name>` を key
+    /// `lambda:<name>` で足す。
     RoleNames {
         /// stage 名
         #[arg(long, env = "POCKET_DEPLOY_STAGE")]
@@ -134,7 +136,7 @@ pub fn list_output(settings: &Settings, format: ListFormat) -> String {
 pub fn role_names_output(settings: &Settings) -> String {
     let names: Map<String, Json> = external_role_names(settings)
         .into_iter()
-        .map(|(kind, name)| (kind.to_string(), Json::String(name)))
+        .map(|(kind, name)| (kind, Json::String(name)))
         .collect();
     format!("{}\n", pyjson::dumps_indent2(&Json::Object(names)))
 }
@@ -404,12 +406,26 @@ pub fn compute_actions(settings: &Settings) -> Vec<&'static str> {
 }
 
 /// `[iam] external_roles` で利用者が事前に作る role の名前を種別ごとに返す
-/// (Python の `external_role_names`)
-pub fn external_role_names(settings: &Settings) -> Vec<(&'static str, String)> {
+/// (Python の `external_role_names`)。`dedicated_role` の container の role は
+/// `lambda:<container 名>` として種別の後ろに足す (container 名の昇順)
+pub fn external_role_names(settings: &Settings) -> Vec<(String, String)> {
     let prefix = settings.external_role_prefix();
+    let mut dedicated: Vec<&String> = settings
+        .container
+        .iter()
+        .filter(|(_, c)| c.iam.dedicated_role)
+        .map(|(name, _)| name)
+        .collect();
+    dedicated.sort();
     EXTERNAL_ROLE_KINDS
         .iter()
-        .map(|kind| (*kind, format!("{prefix}{kind}-role")))
+        .map(|kind| (kind.to_string(), format!("{prefix}{kind}-role")))
+        .chain(dedicated.into_iter().map(|name| {
+            (
+                format!("lambda:{name}"),
+                format!("{prefix}lambda-role-{name}"),
+            )
+        }))
         .collect()
 }
 

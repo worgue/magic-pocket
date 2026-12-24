@@ -1042,6 +1042,50 @@ async fn test_container_delete_removes_stack_repository_and_secrets() {
     }
 }
 
+/// `pocket resource container destroy --with-secrets` は、専用の origin verify の secret を持つ
+/// container store と、専用にする前の値が残る共有の store の両方を空にする
+#[tokio::test(flavor = "multi_thread")]
+async fn test_container_destroy_deletes_dedicated_origin_verify_secret() {
+    use aws_sdk_cloudwatchlogs::operation::delete_log_group::DeleteLogGroupOutput;
+
+    let body = "[s3]\n\n[container.main]\ndockerfile_path = \"Dockerfile\"\nbuild = \"docker\"\n\n\
+                [container.main.secrets]\nstore = \"ssm\"\n\n\
+                [container.main.handlers.wsgi]\ncommand = \"app.wsgi\"\napigateway = {}\n\n\
+                [cloudfront.web]\ndedicated_origin_verify_secret = true\n\
+                routes = [{ is_default = true, type = \"lambda\", handler = \"main.wsgi\" }]\n";
+    let prj = Project::new(&toml("dedprj", body));
+    let (secrets, ecr, iam) = (FakeSecrets::new(), Ecr::default(), Iam::default());
+    let own = "/prod-dedprj-main-pocket/POCKET_ORIGIN_VERIFY_SECRET";
+    let shared = "/prod-dedprj-pocket/POCKET_ORIGIN_VERIFY_SECRET";
+    let other = "/prod-otherprj-pocket/POCKET_ORIGIN_VERIFY_SECRET";
+    for name in [own, shared, other] {
+        secrets.put_ssm(name, "value");
+    }
+    let mut rules = vec![mock!(aws_sdk_cloudwatchlogs::Client::delete_log_group)
+        .then_output(|| DeleteLogGroupOutput::builder().build())];
+    rules.extend(codebuild_absent());
+    rules.extend(iam.rules());
+    rules.extend(ecr.rules());
+    let cli = cli_with(&prj, &secrets, &FakeCfn::new(), &rules, &[]);
+    let mut sink = Recorded::default();
+    Box::pin(crate::deploy::destroy_run::destroy_containers(
+        &cli, "prod", None, true, true, &mut sink,
+    ))
+    .await
+    .unwrap_or_else(|e| panic!("削除が失敗した: {e:#}\n{}", sink.stderr()));
+    let left: Vec<String> = secrets.ssm().into_keys().collect();
+    assert_eq!(left, [other]);
+}
+
+/// CodeBuild の project が無い
+fn codebuild_absent() -> Option<Rule> {
+    use aws_sdk_codebuild::operation::batch_get_projects::BatchGetProjectsOutput;
+    Some(
+        mock!(aws_sdk_codebuild::Client::batch_get_projects)
+            .then_output(|| BatchGetProjectsOutput::builder().build()),
+    )
+}
+
 // ---- CodeBuild の log group の削除 ----
 
 /// `pocket resource container destroy` の 1 回分の前提 (在るもの) と、消す対象

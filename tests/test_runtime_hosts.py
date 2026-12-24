@@ -41,7 +41,7 @@ def test_pocket_hosts_is_comma_separated(use_toml, tmp_path, monkeypatch):
         "_get_hosts",
         lambda ac: {"wsgi": "a.example.com", "admin": "b.example.com"},
     )
-    monkeypatch.setattr(runtime, "_get_queueurls", lambda ac: {})
+    monkeypatch.setattr(runtime, "_get_queueurls", lambda ac, *, is_own: {})
 
     runtime.set_envs_from_aws_resources(stage="dev")
     assert os.environ["POCKET_HOSTS"] == "a.example.com,b.example.com"

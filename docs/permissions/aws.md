@@ -371,11 +371,12 @@ pocket permissions roles --stage=prod --account-id=123456789012  # sts を呼ば
   作成時に AWS が乱数で決める ARN ではなく、タグ（RDS の secret に付く
   `aws:rds:primaryDBClusterArn`、DSQL cluster の `Name`）で対象を絞っています
 
-role は **種別ごとに 1 つ**（全 container で共用）で、stage の構成に応じて次のものが出ます。
+role は **種別ごとに 1 つ**（全 container で共用。Lambda 実行 role だけは container ごとに分けられます）で、stage の構成に応じて次のものが出ます。
 
 | role | 名前 | 出る条件 |
 |---|---|---|
-| Lambda 実行 | `{prefix}lambda-role` | container があるとき（複数 container の権限は 1 つの role にまとめて出す） |
+| Lambda 実行 | `{prefix}lambda-role` | container があるとき（複数 container の権限は 1 つの role にまとめて出す）。全 container が専用の role を使うときは出ない |
+| Lambda 実行（container 専用） | `{prefix}lambda-role-<container 名>` | `[container.<name>.iam] dedicated_role = true` の container ごと |
 | scheduler | `{prefix}scheduler-role` | schedule があるとき |
 | CodeBuild | `{prefix}codebuild-role` | `build.backend = "codebuild"`（既定）の container があるとき |
 | AWS Backup | `{prefix}backup-role` | `[dsql]` があるとき、または `[backup.rds]` を宣言したとき |
@@ -385,6 +386,25 @@ role は **種別ごとに 1 つ**（全 container で共用）で、stage の�
 他のリソース名は変えません。IAM を組織で一括管理する場合に、pocket.toml を読まずに名前を
 決められるよう組織側の固定値（例: `platform`）を置く用途です。pocket 自身が作る同種の role
 （`{resource_prefix}codebuild-role` / `-backup-role`）との名前の衝突も避けられます。
+
+#### container 専用の Lambda 実行 role {#dedicated-role}
+
+共用の role には、共用する container 全部の権限の和が要ります。信頼の度合いが違う container を分けるには、
+`dedicated_role = true` を付けて専用の role にします
+（[設定リファレンス](../guide/configuration.md#container-iam-dedicated-role)）。
+
+```toml
+[container.mcp.iam]
+dedicated_role = true
+s3 = false
+```
+
+- `pocket permissions roles` は、専用の role をその container の権限だけで出し、共用の role からは
+  その container の権限を除きます。
+- **専用の role を作ってから deploy してください**。無ければ、deploy は何も変えずに止まります。共用の role
+  から権限を減らすのは、その container が専用の role に切り替わった後（deploy の後）にしてください。
+- `iam:PassRole` を role で絞っているなら、専用の role も対象に足してください。
+- IAM の role 名は 64 文字までです。`{prefix}lambda-role-<container 名>` が収まることを確かめてください。
 
 #### 命名規則は公開仕様（`pocket permissions role-names`）
 
@@ -402,8 +422,11 @@ pocket permissions role-names --stage=prod
 ```
 
 AWS には問い合わせず、pocket.toml だけで決まります。構成で使わない種別も常に出します（使わない
-role を先に作っておいて構いません）。規則 `{stage}-{project}-{namespace}-{kind}-role` と
-4 つの種別名（`lambda` / `scheduler` / `codebuild` / `backup`）は**互換を保つ公開仕様**です。
+role を先に作っておいて構いません）。`dedicated_role = true` の container があれば、その分だけ
+`"lambda:<container 名>": "{prefix}lambda-role-<container 名>"` が後ろに増えます（container 名の昇順。
+上の 4 つの項目と値は変わりません）。規則 `{stage}-{project}-{namespace}-{kind}-role`、4 つの種別名
+（`lambda` / `scheduler` / `codebuild` / `backup`）と、専用の role の項目名と名前の規則は、
+**互換を保つ公開仕様**です。
 IAM 管理側が自前の計算で role を作る場合は、固定の pocket.toml に対してこのコマンドの出力と
 一致することを CI で確認する（契約テスト）ことを推奨します。Python からは
 `pocket.permissions.external_role_names(settings)` で同じ値を得られます。

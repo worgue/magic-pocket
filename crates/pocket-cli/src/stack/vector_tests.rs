@@ -44,12 +44,22 @@ fn stack_output(external: &Json, name: &str) -> Option<StackOutputs> {
     output.is_object().then(|| string_map(output))
 }
 
-/// container の authorizer に渡す sha256。secret は project に 1 つで、vector は
-/// cloudfront の名前ごとに同じ値を持つので、最初の 1 つから計算する
-fn origin_verify_sha256(secrets: &Json) -> String {
-    let secret = secrets["origin_verify_secret"]
-        .as_object()
-        .and_then(|map| map.values().next())
+/// container の authorizer に渡す sha256。vector は secret を cloudfront の名前ごとに持つので、
+/// その container を lambda route に載せた cloudfront の値から計算する。専用にしていない
+/// cloudfront の値はどれも同じなので、載っていない container では最初の 1 つを使う
+fn origin_verify_sha256(ctx: &Context, container: &str, secrets: &Json) -> String {
+    let secrets = &secrets["origin_verify_secret"];
+    let secret = ctx
+        .cloudfront
+        .values()
+        .find(|cf| {
+            cf.routes.iter().any(|r| {
+                let handler = r.handler.as_deref().unwrap_or_default();
+                r.is_lambda && handler.split('.').next() == Some(container)
+            })
+        })
+        .and_then(|cf| secrets.get(&cf.name))
+        .or_else(|| secrets.as_object().and_then(|map| map.values().next()))
         .and_then(Json::as_str);
     let stored = match secret {
         Some(secret) => serde_json::json!({ORIGIN_VERIFY_SECRET_KEY: secret}),
@@ -149,7 +159,7 @@ fn build_stacks(ctx: &Context, external: &Json) -> Stacks {
                 .vpc
                 .as_ref()
                 .and_then(|v| stack_output(external, &vpc::stack_name(v))),
-            origin_verify_sha256: origin_verify_sha256(secrets),
+            origin_verify_sha256: origin_verify_sha256(ctx, name, secrets),
             image_digest: opt_string(&external["image_digest"]),
         };
         let stack = container::container_stack(

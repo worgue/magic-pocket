@@ -9,6 +9,7 @@
     "cloudfront": {
       "admin": {
         "basic_auth": null,
+        "dedicated_origin_verify_secret": false,
         "domain": null,
         "enable_origin_verify": false,
         "hosted_zone_id_override": null,
@@ -54,6 +55,7 @@
       },
       "web": {
         "basic_auth": "BASIC_AUTH",
+        "dedicated_origin_verify_secret": false,
         "domain": "www.example.com",
         "enable_origin_verify": true,
         "hosted_zone_id_override": "Z1",
@@ -328,8 +330,12 @@
           }
         },
         "iam": {
+          "dedicated_role": false,
+          "dsql": "admin",
           "inline_policies": {},
-          "managed_policy_arns": []
+          "managed_policy_arns": [],
+          "route53": true,
+          "s3": true
         },
         "permissions_boundary": null,
         "platform": "linux/amd64",
@@ -388,8 +394,12 @@
           }
         },
         "iam": {
+          "dedicated_role": false,
+          "dsql": "admin",
           "inline_policies": {},
-          "managed_policy_arns": []
+          "managed_policy_arns": [],
+          "route53": true,
+          "s3": true
         },
         "permissions_boundary": null,
         "platform": "linux/amd64",
@@ -468,6 +478,7 @@
     "cloudfront": {
       "admin": {
         "basic_auth": null,
+        "dedicated_origin_verify_secret": false,
         "domain": null,
         "enable_origin_verify": false,
         "hosted_zone_id_override": null,
@@ -513,6 +524,7 @@
       },
       "web": {
         "basic_auth": "BASIC_AUTH",
+        "dedicated_origin_verify_secret": false,
         "domain": "www.example.com",
         "enable_origin_verify": true,
         "hosted_zone_id_override": "Z1",
@@ -787,8 +799,12 @@
           }
         },
         "iam": {
+          "dedicated_role": false,
+          "dsql": "admin",
           "inline_policies": {},
-          "managed_policy_arns": []
+          "managed_policy_arns": [],
+          "route53": true,
+          "s3": true
         },
         "permissions_boundary": null,
         "platform": "linux/amd64",
@@ -847,8 +863,12 @@
           }
         },
         "iam": {
+          "dedicated_role": false,
+          "dsql": "admin",
           "inline_policies": {},
-          "managed_policy_arns": []
+          "managed_policy_arns": [],
+          "route53": true,
+          "s3": true
         },
         "permissions_boundary": null,
         "platform": "linux/amd64",

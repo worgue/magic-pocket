@@ -207,7 +207,7 @@ DATABASE_URL = { type = "neon_database_url" }
 | `neon_database_url` | 上記の例 (`secrets.user`)。VPC 不要 |
 | `name = "..."` | 自分で保存した接続 URL（TiDB など）を `secrets.user` で参照する。VPC 不要 |
 | `rds_database_url` | `secrets.managed` に書く。VPC 必須。認証情報から実行時に `DATABASE_URL` を構築 |
-| （DSQL） | `[dsql]` を設定。IAM 認証トークンを `POCKET_DSQL_TOKEN` にセット |
+| （DSQL） | `[dsql]` を設定。IAM 認証トークンを `POCKET_DSQL_TOKEN` にセット（admin の接続用。[`dsql = "connect"`](configuration.md#container-iam-dsql) の container では admin 以外の接続用） |
 
 RDS を使う場合は `[rds]` と VPC の設定が必要です。
 

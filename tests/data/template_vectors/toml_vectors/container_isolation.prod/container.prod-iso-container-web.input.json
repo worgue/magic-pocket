@@ -1,0 +1,237 @@
+{
+  "stack_name": "prod-iso-container-web",
+  "export": {},
+  "rds_security_group_id": null,
+  "rds_secret_store": null,
+  "rds_secret_arn": null,
+  "rds_ssm_param_name": null,
+  "rds_endpoint": null,
+  "rds_port": null,
+  "rds_dbname": null,
+  "use_rds": false,
+  "use_dsql": true,
+  "dsql_endpoint": "vectordsqlcluster.dsql.ap-northeast-1.on.aws",
+  "dsql_region": "ap-northeast-1",
+  "scheduler": null,
+  "origin_verify_sha256": "0f8c7a119205d19929c246893175d831980207dc940f058f25dfbac70cfbedb6",
+  "image_digest": null,
+  "lambda_role": {
+    "external": false,
+    "cfn_properties": {
+      "RoleName": "lambda-prod-iso-web-pocket",
+      "AssumeRolePolicyDocument": {
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Principal": {
+              "Service": "lambda.amazonaws.com"
+            },
+            "Action": "sts:AssumeRole"
+          }
+        ]
+      },
+      "ManagedPolicyArns": [
+        "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole",
+        "arn:aws:iam::aws:policy/AmazonS3FullAccess",
+        "arn:aws:iam::aws:policy/AmazonRoute53FullAccess",
+        "arn:aws:iam::aws:policy/AmazonSQSFullAccess"
+      ],
+      "Policies": [
+        {
+          "PolicyName": "prod-iso-pocket-access-secretsmanager",
+          "PolicyDocument": {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Effect": "Allow",
+                "Action": [
+                  "secretsmanager:GetSecretValue"
+                ],
+                "Resource": [
+                  {
+                    "Fn::Sub": "arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:prod-iso-pocket-AbCdEf"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "PolicyName": "prod-iso-pocket-access-dsql",
+          "PolicyDocument": {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Effect": "Allow",
+                "Action": [
+                  "dsql:DbConnectAdmin"
+                ],
+                "Resource": [
+                  {
+                    "Fn::Sub": "arn:${AWS::Partition}:dsql:ap-northeast-1:${AWS::AccountId}:cluster/*"
+                  }
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "aws:ResourceTag/Name": "prod-iso-pocket-dsql"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "PolicyName": "prod-iso-pocket-access-cloudformation",
+          "PolicyDocument": {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Effect": "Allow",
+                "Action": [
+                  "cloudformation:DescribeStacks"
+                ],
+                "Resource": [
+                  {
+                    "Fn::Sub": "arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/prod-iso-*"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "arn": {
+      "Fn::GetAtt": "LambdaRole.Arn"
+    }
+  },
+  "scheduler_role": null,
+  "name": "web",
+  "vpc": null,
+  "secrets": null,
+  "shared_secrets": {
+    "store": "sm",
+    "managed": {
+      "SECRET_KEY": {
+        "type": "password",
+        "options": {
+          "length": 50
+        },
+        "shared": true
+      },
+      "POCKET_ORIGIN_VERIFY_SECRET": {
+        "type": "origin_verify_secret",
+        "options": {},
+        "shared": false
+      }
+    },
+    "user": {},
+    "extra_resources": [],
+    "require_list_secrets": false,
+    "region": "ap-northeast-1",
+    "pocket_key": "prod-iso-pocket",
+    "stage": "prod",
+    "project_name": "iso",
+    "allowed_sm_resources": [
+      "arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:prod-iso-pocket-AbCdEf"
+    ],
+    "allowed_ssm_resources": []
+  },
+  "dockerfile_path": "Dockerfile",
+  "envs": {
+    "DEPLOY_HASH": "abc1234"
+  },
+  "signing_key_imports": {},
+  "inbound": {},
+  "platform": "linux/amd64",
+  "django": null,
+  "region": "ap-northeast-1",
+  "slug": "prod-iso",
+  "stage": "prod",
+  "namespace": "pocket",
+  "resource_prefix": "prod-iso-pocket-",
+  "handlers": {
+    "wsgi": {
+      "command": "web.wsgi",
+      "timeout": 30,
+      "memory_size": 512,
+      "reserved_concurrency": null,
+      "envs": {},
+      "region": "ap-northeast-1",
+      "apigateway": {
+        "domain": null,
+        "create_records": true,
+        "hosted_zone_id_override": null,
+        "origin_verify": true,
+        "disable_execute_api_endpoint": false,
+        "hosted_zone_id": null
+      },
+      "sqs": null,
+      "key": "wsgi",
+      "function_name": "prod-iso-pocket-web-wsgi",
+      "log_group_name": "/aws/lambda/prod-iso-pocket-web-wsgi",
+      "export_api_domain": "prod-iso-web-wsgi-api-domain",
+      "cloudformation_cert_ref_name": "WsgiCertificate"
+    },
+    "worker": {
+      "command": "web.worker",
+      "timeout": 30,
+      "memory_size": 512,
+      "reserved_concurrency": null,
+      "envs": {},
+      "region": "ap-northeast-1",
+      "apigateway": null,
+      "sqs": {
+        "retain": false,
+        "batch_size": 10,
+        "message_retention_period": 345600,
+        "maximum_concurrency": 2,
+        "dead_letter_max_receive_count": 5,
+        "dead_letter_message_retention_period": 1209600,
+        "report_batch_item_failures": true,
+        "name": "prod-iso-pocket-web-worker",
+        "visibility_timeout": 180,
+        "dead_letter_alert": null
+      },
+      "key": "worker",
+      "function_name": "prod-iso-pocket-web-worker",
+      "log_group_name": "/aws/lambda/prod-iso-pocket-web-worker",
+      "export_api_domain": null,
+      "cloudformation_cert_ref_name": "WorkerCertificate"
+    }
+  },
+  "ecr_name": "prod-iso-pocket-web-lambda",
+  "ecr_name_overridden": false,
+  "promote_commit_hash": null,
+  "use_s3": true,
+  "use_ses": false,
+  "use_route53": true,
+  "use_sqs": true,
+  "use_efs": false,
+  "permissions_boundary": null,
+  "iam": {
+    "dsql": "admin",
+    "dedicated_role": false,
+    "managed_policy_arns": [],
+    "inline_policies": {}
+  },
+  "external_roles": false,
+  "external_role_prefix": "prod-iso-pocket-",
+  "efs_local_mount_path": "",
+  "build": {
+    "backend": "codebuild",
+    "compute_type": "BUILD_GENERAL1_MEDIUM",
+    "depot_project_id": null
+  },
+  "origin_verify_function_name": "prod-iso-pocket-origin-verify-web",
+  "origin_verify_log_group_name": "/aws/lambda/prod-iso-pocket-origin-verify-web",
+  "dedicated_origin_verify": false,
+  "use_origin_verify": true,
+  "lambda_architecture": "x86_64",
+  "allowed_sm_resources": [
+    "arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:prod-iso-pocket-AbCdEf"
+  ],
+  "allowed_ssm_resources": [],
+  "require_list_secrets": false,
+  "inbound_runtime_config": {}
+}

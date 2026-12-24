@@ -1,0 +1,109 @@
+{
+  "context": {
+    "env": {},
+    "project_name_fallback": "vector-prj"
+  },
+  "external": {
+    "dir_files": {},
+    "git_short_hash": "abc1234",
+    "hosted_zones": [],
+    "secret_arns": {
+      "prod-iso-api-pocket": "arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:prod-iso-api-pocket-AbCdEf",
+      "prod-iso-mcp-pocket": "arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:prod-iso-mcp-pocket-AbCdEf",
+      "prod-iso-pocket": "arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:prod-iso-pocket-AbCdEf"
+    }
+  },
+  "input": "tests/data/toml_vectors/container_isolation.toml",
+  "stack_external": {
+    "dsql_identifier": "vectordsqlcluster",
+    "efs_filesystem_id": null,
+    "inbound_bindings": {},
+    "inbound_domain_hosted_zone_ids": {},
+    "rds": null,
+    "secrets": {
+      "origin_verify_secret": {
+        "api": "vector-api-origin-verify",
+        "mcp": "vector-mcp-origin-verify",
+        "web": "vector-pocket_origin_verify_secret"
+      },
+      "signing_public_key_pem": {},
+      "waf_allow_secret_values": {}
+    },
+    "stack_outputs": {}
+  },
+  "stacks": [
+    {
+      "capabilities": [
+        "CAPABILITY_NAMED_IAM"
+      ],
+      "export": {},
+      "file": "container.prod-iso-container-api.yaml",
+      "input_file": "container.prod-iso-container-api.input.json",
+      "kind": "container",
+      "name": "prod-iso-container-api",
+      "region": "ap-northeast-1",
+      "tags": [],
+      "template_hash": "8151a33324b363d5"
+    },
+    {
+      "capabilities": [
+        "CAPABILITY_NAMED_IAM"
+      ],
+      "export": {},
+      "file": "container.prod-iso-container-mcp.yaml",
+      "input_file": "container.prod-iso-container-mcp.input.json",
+      "kind": "container",
+      "name": "prod-iso-container-mcp",
+      "region": "ap-northeast-1",
+      "tags": [],
+      "template_hash": "dcd70040d82a9722"
+    },
+    {
+      "capabilities": [
+        "CAPABILITY_NAMED_IAM"
+      ],
+      "export": {},
+      "file": "container.prod-iso-container-web.yaml",
+      "input_file": "container.prod-iso-container-web.input.json",
+      "kind": "container",
+      "name": "prod-iso-container-web",
+      "region": "ap-northeast-1",
+      "tags": [],
+      "template_hash": "f74c32b1d7653c7c"
+    },
+    {
+      "capabilities": [],
+      "export": {},
+      "file": "cloudfront.prod-iso-mcp-cloudfront.yaml",
+      "input_file": "cloudfront.prod-iso-mcp-cloudfront.input.json",
+      "kind": "cloudfront",
+      "name": "prod-iso-mcp-cloudfront",
+      "region": "ap-northeast-1",
+      "tags": [],
+      "template_hash": "918f88bc5a135457"
+    },
+    {
+      "capabilities": [],
+      "export": {},
+      "file": "cloudfront.prod-iso-api-cloudfront.yaml",
+      "input_file": "cloudfront.prod-iso-api-cloudfront.input.json",
+      "kind": "cloudfront",
+      "name": "prod-iso-api-cloudfront",
+      "region": "ap-northeast-1",
+      "tags": [],
+      "template_hash": "f683afebec71beea"
+    },
+    {
+      "capabilities": [],
+      "export": {},
+      "file": "cloudfront.prod-iso-web-cloudfront.yaml",
+      "input_file": "cloudfront.prod-iso-web-cloudfront.input.json",
+      "kind": "cloudfront",
+      "name": "prod-iso-web-cloudfront",
+      "region": "ap-northeast-1",
+      "tags": [],
+      "template_hash": "611f8942532948e1"
+    }
+  ],
+  "stage": "prod"
+}

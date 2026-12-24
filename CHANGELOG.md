@@ -6,6 +6,24 @@
 
 ## [Unreleased]
 
+### Added
+- **container ごとに Lambda の権限を絞れるようになりました**（`[container.<name>.iam]`）。どれも宣言しなければ、
+  権限・role の名前・secret は変わりません。
+  - `s3 = false` / `route53 = false`: `[s3]` や `apigateway` の宣言から自動で付く `AmazonS3FullAccess` /
+    `AmazonRoute53FullAccess` を付けません。
+  - `dsql = "connect"` / `"none"`: `[dsql]` から自動で付く `dsql:DbConnectAdmin` を、admin 以外の接続の
+    権限（`dsql:DbConnect`）に替えるか、付けません。`"connect"` では、`POCKET_DSQL_TOKEN` も admin 以外の
+    接続用になります（DB role は利用者が用意します）。
+  - `dedicated_role = true`: `[iam] external_roles = true` のとき、共用の role ではなく container 専用の role
+    （`{prefix}lambda-role-<container 名>`）を使います。role は deploy の前に作ってください。
+    `pocket permissions roles` / `role-names` にも出ます（`role-names` の項目名は `lambda:<container 名>`。
+    今までの 4 つの項目は変わりません）。
+- **`[cloudfront.<name>] dedicated_origin_verify_secret = true`**: origin verify の secret を、その CloudFront と
+  lambda route の container だけの値にします（既定は project × stage で 1 つ）。lambda route が 1 つの container
+  だけを指す CloudFront で使えます。
+- 上の項目は、新しい runtime（`magic-pocket` / `magic-pocket-rs`）が要ります。古い runtime は、知らない項目のある
+  pocket.toml を読めずに起動に失敗するので、runtime を上げる deploy と同時か、その後に足してください。
+
 ### Security
 - **WAF の `rate_limits` の `path` が、URL の書き方を変えた request を数えていなかった問題を直しました**。
   比較の前に URL デコードを 1 回するだけだったので、`//`・`/./`・`/../`・`\` を挟んだ書き方や、二重・三重に
@@ -17,6 +35,10 @@
   request は、`allow_rules` の `path` では許可しなくなりました（次の判定へ進みます）。
 
 ### Changed
+- runtime は、**他の** container の SQS queue の URL を引く権限が無いとき、起動を止めずに警告を出し、その
+  queue の環境変数（`POCKET_<CONTAINER>_<HANDLER>_QUEUEURL`）を設定せずに続けるようになりました。権限を絞った
+  role に、使わない queue の `sqs:GetQueueUrl` を足す必要はありません。自分の container の queue の権限不足は、
+  今までどおり起動エラーになります。
 - `[cloudfront.<name>.waf]` のある全ての stage で、次の deploy で WAF の stack が 1 回更新されます。
   - `path` のある `rate_limits` は、ルールの定義が変わるので、更新のときに集計がリセットされます。
   - **`rate_limits` の `path` に `//`・`/./`・`/../`・`%` を含む値を書いている場合は、deploy の前に、

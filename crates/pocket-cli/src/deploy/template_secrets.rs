@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 
 use anyhow::{anyhow, Result};
 use base64::Engine as _;
-use magic_pocket_settings::context::{Context, SecretsContext};
+use magic_pocket_settings::context::{
+    CloudFrontContext, ContainerContext, Context, SecretsContext,
+};
 use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 
@@ -34,6 +36,34 @@ pub fn managed_secret_view<'c>(ctx: &'c Context, key: &str) -> Option<&'c Secret
             .and_then(|c| c.secrets.as_ref())
             .filter(|view| view.managed.contains_key(key))
     })
+}
+
+/// container の origin verify の secret を持つ store view。cloudfront の
+/// `dedicated_origin_verify_secret` で専用にした container は container store、
+/// 他は project 共有の store
+pub fn container_origin_verify_view<'c>(
+    ctx: &'c Context,
+    container: &'c ContainerContext,
+) -> Option<&'c SecretsContext> {
+    if container.dedicated_origin_verify {
+        container.secrets.as_ref()
+    } else {
+        ctx.secrets.as_ref()
+    }
+}
+
+/// cloudfront の lambda route の origin に付ける secret を持つ store view
+/// (lambda route が無ければ `None`)。
+///
+/// 専用の secret の cloudfront は lambda route の container が 1 つだけで、共有の cloudfront
+/// の container はどれも共有の store を使うので、先頭の lambda route の container から決まる
+pub fn cloudfront_origin_verify_view<'c>(
+    ctx: &'c Context,
+    cf: &CloudFrontContext,
+) -> Option<&'c SecretsContext> {
+    let handler = cf.routes.iter().find(|r| r.is_lambda)?.handler.as_deref()?;
+    let (container, _) = handler.split_once('.')?;
+    container_origin_verify_view(ctx, ctx.container.get(container)?)
 }
 
 /// 署名用の公開鍵 (PEM)。無ければ空文字
@@ -140,6 +170,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::stack::testing::vector_context;
     use crate::status::sink::Recorded;
 
     fn secrets(value: Json) -> ManagedSecrets {
@@ -208,5 +239,30 @@ mod tests {
         let values = waf_allow_secret_values(&keys, &stored);
         assert_eq!(values.len(), 1);
         assert_eq!(values["A"], "1");
+    }
+
+    /// 専用の cloudfront と container は同じ container store を指し、専用どうしも、
+    /// 宣言しない側 (共有の store) とも別になる
+    #[test]
+    fn test_origin_verify_view_follows_dedicated_declaration() {
+        let ctx = vector_context("toml_vectors/container_isolation.prod");
+        for (name, want) in [
+            ("mcp", "prod-iso-mcp-pocket"),
+            ("api", "prod-iso-api-pocket"),
+            ("web", "prod-iso-pocket"),
+        ] {
+            let container = ctx.container.get(name).expect("container");
+            let cf = ctx.cloudfront.get(name).expect("cloudfront");
+            let from_container = container_origin_verify_view(&ctx, container).expect("view");
+            let from_cloudfront = cloudfront_origin_verify_view(&ctx, cf).expect("view");
+            for view in [from_container, from_cloudfront] {
+                assert_eq!(view.pocket_key, want);
+                assert!(view.managed.contains_key(ORIGIN_VERIFY_SECRET_KEY));
+            }
+        }
+        // lambda route の無い cloudfront は secret を使わない
+        let ctx = vector_context("toml_vectors/cloudfront_full.dev");
+        let admin = ctx.cloudfront.get("admin").expect("admin");
+        assert!(cloudfront_origin_verify_view(&ctx, admin).is_none());
     }
 }

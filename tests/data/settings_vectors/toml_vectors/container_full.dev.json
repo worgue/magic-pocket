@@ -30,8 +30,12 @@
           }
         },
         "iam": {
+          "dedicated_role": false,
+          "dsql": "admin",
           "inline_policies": {},
-          "managed_policy_arns": []
+          "managed_policy_arns": [],
+          "route53": true,
+          "s3": true
         },
         "permissions_boundary": null,
         "platform": "linux/amd64",
@@ -71,8 +75,12 @@
         "envs": {},
         "handlers": {},
         "iam": {
+          "dedicated_role": false,
+          "dsql": "admin",
           "inline_policies": {},
-          "managed_policy_arns": []
+          "managed_policy_arns": [],
+          "route53": true,
+          "s3": true
         },
         "permissions_boundary": null,
         "platform": "linux/amd64",
@@ -230,6 +238,8 @@
           }
         },
         "iam": {
+          "dedicated_role": false,
+          "dsql": "admin",
           "inline_policies": {
             "extra": {
               "Statement": [
@@ -246,7 +256,9 @@
           },
           "managed_policy_arns": [
             "arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess"
-          ]
+          ],
+          "route53": true,
+          "s3": true
         },
         "permissions_boundary": "arn:aws:iam::123456789012:policy/boundary",
         "platform": "linux/arm64",
@@ -409,8 +421,12 @@
           }
         },
         "iam": {
+          "dedicated_role": false,
+          "dsql": "admin",
           "inline_policies": {},
-          "managed_policy_arns": []
+          "managed_policy_arns": [],
+          "route53": true,
+          "s3": true
         },
         "permissions_boundary": null,
         "platform": "linux/amd64",
@@ -450,8 +466,12 @@
         "envs": {},
         "handlers": {},
         "iam": {
+          "dedicated_role": false,
+          "dsql": "admin",
           "inline_policies": {},
-          "managed_policy_arns": []
+          "managed_policy_arns": [],
+          "route53": true,
+          "s3": true
         },
         "permissions_boundary": null,
         "platform": "linux/amd64",
@@ -609,6 +629,8 @@
           }
         },
         "iam": {
+          "dedicated_role": false,
+          "dsql": "admin",
           "inline_policies": {
             "extra": {
               "Statement": [
@@ -625,7 +647,9 @@
           },
           "managed_policy_arns": [
             "arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess"
-          ]
+          ],
+          "route53": true,
+          "s3": true
         },
         "permissions_boundary": "arn:aws:iam::123456789012:policy/boundary",
         "platform": "linux/arm64",

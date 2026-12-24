@@ -396,6 +396,8 @@ def _injected_managed_specs(
     (origin verify は、lambda route に載った handler を持つ container だけ。
     載っていない container の env に secret を入れると、そこに入れた middleware が
     直接の request を拒否し始めるため)。省略時は project 全体 (store に作るもの)。
+    専用の origin verify の secret を使う container の分は、ここではなく container store
+    の view に入れる (_container_secrets_context)。
 
     origin verify の検証用 secret (どれかの cloudfront に lambda route があれば
     必ず要る) と waf.allow_rules の header secret は
@@ -405,7 +407,9 @@ def _injected_managed_specs(
     (既存 secret との衝突は settings 側で検証済み)。
     """
     injected: dict[str, ManagedSecretSpec] = {}
-    route_containers = {name for name, _key in _lambda_route_handlers(root)}
+    route_containers = {
+        name for name, _key in _lambda_route_handlers(root)
+    } - root.dedicated_origin_verify_containers()
     if route_containers if container is None else container in route_containers:
         injected[ORIGIN_VERIFY_SECRET_KEY] = ManagedSecretSpec(
             type="origin_verify_secret"
@@ -429,18 +433,23 @@ def _container_secrets_context(
 ) -> SecretsContext | None:
     """container store (`{stage}-{project}-{name}-{namespace}`) の view。
 
-    shared = true でない managed 宣言だけがここに保存される (container ごとに
-    独立した値)。user secret は常に project 側の参照なので含まない。
+    shared = true でない managed 宣言 (container ごとに独立した値) と、cloudfront の
+    dedicated_origin_verify_secret で専用にした origin verify の secret がここに
+    保存される。user secret は常に project 側の参照なので含まない。
     """
-    if not c.secrets:
+    dedicated = name in root.dedicated_origin_verify_containers()
+    if not (c.secrets or dedicated):
         return None
-    own_managed = {
-        key: spec for key, spec in c.secrets.managed.items() if not spec.shared
-    }
-    if not (own_managed or c.secrets.extra_resources or c.secrets.require_list_secrets):
+    base = c.secrets or root.project_secrets_base()
+    own_managed = {key: spec for key, spec in base.managed.items() if not spec.shared}
+    if dedicated:
+        own_managed[ORIGIN_VERIFY_SECRET_KEY] = ManagedSecretSpec(
+            type="origin_verify_secret"
+        )
+    if not (own_managed or base.extra_resources or base.require_list_secrets):
         return None
-    secrets_settings = c.secrets.model_copy(update={"managed": own_managed, "user": {}})
-    pocket_key = c.secrets.pocket_key_format.format(**root.container_format_vars(name))
+    secrets_settings = base.model_copy(update={"managed": own_managed, "user": {}})
+    pocket_key = base.pocket_key_format.format(**root.container_format_vars(name))
     return SecretsContext.from_settings(secrets_settings, root, pocket_key=pocket_key)
 
 
@@ -482,7 +491,9 @@ def _project_secrets_context(root: settings.Settings) -> SecretsContext | None:
     """
     injected = _injected_managed_specs(root)
     declared = [c.secrets for c in root.container.values() if c.secrets]
-    if not (declared or injected):
+    # 専用の origin verify だけのときも空の view を返す (専用にする前に作った共有の値を
+    # 掃除・destroy できるようにする)
+    if not (declared or injected or root.dedicated_origin_verify_containers()):
         return None
     managed: dict[str, ManagedSecretSpec] = {}
     user: dict[str, settings.UserSecretSpec] = {}
@@ -505,6 +516,11 @@ def _project_secrets_context(root: settings.Settings) -> SecretsContext | None:
 
 
 class ContainerIamContext(BaseModel):
+    # [dsql] があるときに付ける接続の権限 (s3 / route53 の宣言は use_s3 / use_route53 に
+    # 反映済み)
+    dsql: Literal["admin", "connect", "none"] = "admin"
+    # external_roles のとき、この container 専用の role を使うか
+    dedicated_role: bool = False
     managed_policy_arns: list[str] = []
     inline_policies: dict[str, dict] = {}
 
@@ -513,7 +529,8 @@ class ContainerContext(BaseModel):
     name: str
     vpc: VpcContext | None = None
     # container store ({stage}-{project}-{name}-{namespace}) の view。
-    # shared = true でない managed 宣言 (container 独立の値) を持つ
+    # shared = true でない managed 宣言 (container 独立の値) と、専用の origin verify の
+    # secret を持つ
     secrets: SecretsContext | None = None
     # shared store ({stage}-{project}-{namespace}) の per-container view。
     # 自宣言の shared managed + 自動注入 + user secret を持つ
@@ -554,6 +571,9 @@ class ContainerContext(BaseModel):
     # use_origin_verify のときだけ
     origin_verify_function_name: str
     origin_verify_log_group_name: str
+    # origin verify の secret が container store にあるか (cloudfront の
+    # dedicated_origin_verify_secret)。false なら shared store
+    dedicated_origin_verify: bool = False
 
     @computed_field
     @property
@@ -669,9 +689,9 @@ class ContainerContext(BaseModel):
             handlers=handlers,
             ecr_name=c.ecr_name or f"{resource_prefix}{name}-lambda",
             ecr_name_overridden=c.ecr_name is not None,
-            use_s3=root.s3 is not None,
+            use_s3=root.s3 is not None and c.iam.s3,
             use_ses=root.ses is not None,
-            use_route53=use_route53,
+            use_route53=use_route53 and c.iam.route53,
             use_sqs=use_sqs,
             use_efs=use_efs,
             permissions_boundary=(
@@ -679,6 +699,8 @@ class ContainerContext(BaseModel):
                 or c.permissions_boundary
             ),
             iam=ContainerIamContext(
+                dsql=c.iam.dsql,
+                dedicated_role=c.iam.dedicated_role,
                 managed_policy_arns=c.iam.managed_policy_arns,
                 inline_policies=c.iam.inline_policies,
             ),
@@ -688,6 +710,7 @@ class ContainerContext(BaseModel):
             build=BuildContext.from_settings(c.build),
             origin_verify_function_name=origin_verify_function_name,
             origin_verify_log_group_name=f"/aws/lambda/{origin_verify_function_name}",
+            dedicated_origin_verify=name in root.dedicated_origin_verify_containers(),
         )
 
 

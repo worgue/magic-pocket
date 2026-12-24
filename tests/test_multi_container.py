@@ -469,3 +469,86 @@ def test_origin_verify_secret_only_on_lambda_route_containers():
     # authorizer も付かない
     assert context.container["v2"].use_origin_verify is False
     assert context.container["mydjango"].use_origin_verify is True
+
+
+def _dedicated_data(*, shared_web: bool) -> dict:
+    """v2 だけを指す専用の cloudfront を足す (shared_web = web は mydjango を指す)。"""
+    data = _two_container_data()
+    web_routes = [{"is_default": True, "origin_path": "/spa"}]
+    if shared_web:
+        web_routes = [
+            {"type": "lambda", "handler": "mydjango.wsgi", "is_default": True}
+        ]
+    data["cloudfront"] = {
+        "web": {"routes": web_routes},
+        "mcp": {
+            "dedicated_origin_verify_secret": True,
+            "routes": [{"type": "lambda", "handler": "v2.wsgi", "is_default": True}],
+        },
+    }
+    return data
+
+
+def test_dedicated_origin_verify_moves_secret_to_container_store():
+    """専用の宣言をした側だけ、origin verify の secret が container store へ移る。"""
+    key = "POCKET_ORIGIN_VERIFY_SECRET"
+    context = Context.from_settings(
+        settings.Settings.model_validate(_dedicated_data(shared_web=True))
+    )
+    v2 = context.container["v2"]
+    assert v2.dedicated_origin_verify is True
+    assert v2.secrets is not None
+    assert v2.secrets.pocket_key == "dev-testprj-v2-pocket"
+    assert v2.secrets.managed[key].type == "origin_verify_secret"
+    assert v2.shared_secrets is None or key not in v2.shared_secrets.managed
+    django = context.container["mydjango"]
+    assert django.dedicated_origin_verify is False
+    assert django.secrets is None or key not in django.secrets.managed
+    assert django.shared_secrets is not None
+    assert key in django.shared_secrets.managed
+    assert context.secrets is not None
+    assert key in context.secrets.managed
+
+
+def test_dedicated_origin_verify_keeps_empty_project_view():
+    """専用の宣言だけでも project 共有の view は残る (前の共有の値を掃除できる)。"""
+    data = _dedicated_data(shared_web=False)
+    for container in data["container"].values():
+        container.pop("secrets", None)
+    context = Context.from_settings(settings.Settings.model_validate(data))
+    assert context.secrets is not None
+    assert context.secrets.pocket_key == "dev-testprj-pocket"
+    assert context.secrets.managed == {}
+    # 宣言が無ければ、今までどおり view を作らない
+    data["cloudfront"].pop("mcp")
+    context = Context.from_settings(settings.Settings.model_validate(data))
+    assert context.secrets is None
+
+
+def test_dedicated_origin_verify_value_wins_over_shared_store():
+    """両方の store に値があっても、専用の container の env には専用の値が入る。"""
+    from pocket import runtime as pocket_runtime
+
+    key = "POCKET_ORIGIN_VERIFY_SECRET"
+    data = _dedicated_data(shared_web=True)
+    # v2 にも共有の store を読ませる
+    secrets = data["container"]["v2"].setdefault("secrets", {})
+    secrets.setdefault("managed", {})["SHARED_KEY"] = {
+        "type": "password",
+        "shared": True,
+    }
+    context = Context.from_settings(settings.Settings.model_validate(data))
+    own = context.container["v2"]
+    assert own.secrets is not None
+    assert own.shared_secrets is not None
+    object.__setattr__(own.secrets, "pocket_store", _FakeStore({key: "dedicated"}))
+    object.__setattr__(
+        own.shared_secrets,
+        "pocket_store",
+        _FakeStore({key: "shared", "SHARED_KEY": "s"}),
+    )
+    with mock.patch.object(pocket_runtime, "get_context", return_value=context):
+        with mock.patch.object(pocket_runtime, "get_own_container", return_value=own):
+            envs = pocket_runtime.get_secrets(stage="dev")
+    assert envs[key] == "dedicated"
+    assert envs["SHARED_KEY"] == "s"

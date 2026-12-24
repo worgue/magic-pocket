@@ -487,14 +487,17 @@ fn pocket_config_from_settings(
         .filter_map(|r| r.handler.as_deref())
         .filter_map(|reference| reference.split_once('.'))
         .any(|(c_name, _)| c_name == container_name);
-    if on_lambda_route {
-        injected.push((
-            ORIGIN_VERIFY_SECRET_KEY.to_string(),
-            ManagedSecretSpec {
-                secret_type: "origin_verify_secret".to_string(),
-                options: HashMap::new(),
-            },
-        ));
+    // cloudfront の dedicated_origin_verify_secret で専用にした container では、値は
+    // container store にある (下で unshared_managed に足す)
+    let dedicated_origin_verify = settings
+        .dedicated_origin_verify_containers()
+        .contains(container_name.as_str());
+    let origin_verify_spec = || ManagedSecretSpec {
+        secret_type: "origin_verify_secret".to_string(),
+        options: HashMap::new(),
+    };
+    if on_lambda_route && !dedicated_origin_verify {
+        injected.push((ORIGIN_VERIFY_SECRET_KEY.to_string(), origin_verify_spec()));
     }
     let waf_headers: BTreeSet<String> = settings
         .cloudfront
@@ -595,6 +598,9 @@ fn pocket_config_from_settings(
     // 同じ。キー衝突は settings 側で検証済み)
     for (k, spec) in injected {
         shared_managed.insert(k, spec);
+    }
+    if dedicated_origin_verify {
+        unshared_managed.insert(ORIGIN_VERIFY_SECRET_KEY.to_string(), origin_verify_spec());
     }
 
     let make_config = |pocket_key: String,
@@ -1151,6 +1157,50 @@ routes = [{ is_default = true, type = "lambda", handler = "v2.wsgi" }]
         assert!(other
             .shared_secrets
             .is_none_or(|shared| !shared.managed.contains_key(ORIGIN_VERIFY_SECRET_KEY)));
+    }
+
+    #[test]
+    fn test_dedicated_origin_verify_lives_in_container_store() {
+        // cloudfront の dedicated_origin_verify_secret を付けた側は container store、
+        // 付けない側は共有の store から読む (Python の _container_secrets_context と同じ)
+        let toml = include_str!("../../../tests/data/toml_vectors/container_isolation.toml");
+        let keys = |view: &Option<SecretsConfig>| {
+            view.as_ref().map(|v| {
+                let mut names: Vec<String> = v.managed.keys().cloned().collect();
+                names.sort();
+                (v.pocket_key.clone(), names)
+            })
+        };
+        let view = |key: &str, names: &[&str]| {
+            Some((
+                key.to_string(),
+                names.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+            ))
+        };
+        let load = |name: &str| load_config_from_str(toml, "prod", Some(name)).unwrap();
+
+        let mcp = load("mcp");
+        assert_eq!(
+            keys(&mcp.secrets),
+            view(
+                "prod-iso-mcp-pocket",
+                &["MCP_KEY", ORIGIN_VERIFY_SECRET_KEY]
+            )
+        );
+        assert_eq!(keys(&mcp.shared_secrets), None);
+        // [secrets] の宣言が無くても view を作る
+        let api = load("api");
+        assert_eq!(
+            keys(&api.secrets),
+            view("prod-iso-api-pocket", &[ORIGIN_VERIFY_SECRET_KEY])
+        );
+        assert_eq!(keys(&api.shared_secrets), None);
+        let web = load("web");
+        assert_eq!(keys(&web.secrets), None);
+        assert_eq!(
+            keys(&web.shared_secrets),
+            view("prod-iso-pocket", &[ORIGIN_VERIFY_SECRET_KEY, "SECRET_KEY"])
+        );
     }
 
     #[test]

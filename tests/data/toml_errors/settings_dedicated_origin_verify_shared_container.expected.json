@@ -1,0 +1,11 @@
+{
+  "context": {
+    "env": {},
+    "project_name_fallback": "vector-prj"
+  },
+  "input": "tests/data/toml_errors/settings_dedicated_origin_verify_shared_container.toml",
+  "kind": "Value",
+  "message": "cloudfront.web: dedicated_origin_verify_secret の container 'app' が cloudfront.admin の lambda route にも載っています。専用の secret を使う container は、1 つの cloudfront だけに載せてください。",
+  "path": [],
+  "stage": "dev"
+}

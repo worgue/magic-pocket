@@ -60,8 +60,12 @@
           }
         },
         "iam": {
+          "dedicated_role": false,
+          "dsql": "admin",
           "inline_policies": {},
-          "managed_policy_arns": []
+          "managed_policy_arns": [],
+          "route53": true,
+          "s3": true
         },
         "permissions_boundary": "arn:aws:iam::123456789012:policy/test-boundary",
         "platform": "linux/amd64",
@@ -224,8 +228,12 @@
           }
         },
         "iam": {
+          "dedicated_role": false,
+          "dsql": "admin",
           "inline_policies": {},
-          "managed_policy_arns": []
+          "managed_policy_arns": [],
+          "route53": true,
+          "s3": true
         },
         "permissions_boundary": "arn:aws:iam::123456789012:policy/test-boundary",
         "platform": "linux/amd64",

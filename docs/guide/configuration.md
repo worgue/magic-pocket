@@ -488,6 +488,8 @@ Amazon Aurora DSQL の設定です。`[dsql]` を追加するだけでクラス�
 
 Lambda 環境変数として `POCKET_DSQL_ENDPOINT` と `POCKET_DSQL_REGION` が自動設定されます。
 `set_envs()` の呼び出し時に、IAM 認証トークンが `POCKET_DSQL_TOKEN` に設定されます。
+Lambda の role には、既定で admin として接続する権限（`dsql:DbConnectAdmin`）が付きます。admin 以外の
+DB role で接続させるには [`[container.<name>.iam]` の `dsql = "connect"`](#container-iam-dsql) を使います。
 
 ### 定期バックアップ
 
@@ -1453,7 +1455,91 @@ template が SSM の最新値を読み直して再注入するため)。
 
 ### container.iam
 
-Lambda execution role に追加で IAM 権限を注入します。`use_s3` / `use_route53` / `secrets.allowed_*_resources` 等の built-in な仕組みでカバーできない権限を、ユーザーが宣言的に与えるための逃げ道です。
+container の Lambda 実行 role の権限を調整します。pocket が自動で付ける権限を container ごとに外すことと、足りない権限を足すことができます。
+
+#### 自動で付く権限 {#container-iam-auto}
+
+pocket は、pocket.toml の宣言から次の権限を Lambda 実行 role に付けます（この他に、ログの書き込みと、宣言した secret・RDS の認証情報・自 stage の stack を読む権限が付きます）。
+
+| 宣言 | 付く権限 | 外し方 |
+|------|---------|--------|
+| `[s3]` | `AmazonS3FullAccess` | `s3 = false` |
+| `apigateway` を持つ handler | `AmazonRoute53FullAccess` | `route53 = false` |
+| `[dsql]` | `dsql:DbConnectAdmin`（自 stage の cluster だけ） | `dsql = "connect"` / `"none"` |
+| `sqs` を持つ handler | `AmazonSQSFullAccess` | — |
+| `[ses]` | `AmazonSESFullAccess` | — |
+| `[container.<name>.vpc.efs]` | `AmazonElasticFileSystemFullAccess` | — |
+
+`[s3]` / `[dsql]` / `[ses]` は stage に 1 つの宣言なので、宣言すると**全 container** の role に権限が付きます。使わない container では外せます。
+
+```toml
+[container.mcp.iam]
+s3 = false              # [s3] があっても AmazonS3FullAccess を付けない
+route53 = false         # apigateway の handler があっても AmazonRoute53FullAccess を付けない
+dsql = "connect"        # admin ではない DB role として接続する権限だけを付ける
+dedicated_role = true   # [iam] external_roles = true のとき、この container 専用の role を使う
+```
+
+| フィールド | 型 | デフォルト | 説明 |
+|-----------|------|----------|------|
+| `s3` | bool | `true` | `false` なら `[s3]` による `AmazonS3FullAccess` を付けません |
+| `route53` | bool | `true` | `false` なら `apigateway` による `AmazonRoute53FullAccess` を付けません（独自ドメインの設定は deploy が行うので、Lambda がアプリの処理で Route 53 を操作しない限り要りません） |
+| `dsql` | `"admin"` \| `"connect"` \| `"none"` | `"admin"` | `[dsql]` があるときに付ける接続の権限（下記） |
+| `dedicated_role` | bool | `false` | `[iam] external_roles = true` のとき、共用の role ではなく container 専用の role を使います（下記） |
+| `managed_policy_arns` | list[str] | `[]` | LambdaRole の ManagedPolicyArns に追加する AWS managed policy ARN の list |
+| `inline_policies` | dict[str, dict] | `{}` | LambdaRole の Policies に追加する inline policy。key は PolicyName の suffix (`resource_prefix` が前置される)、value は PolicyDocument の dict |
+
+どれも宣言しなければ、権限も role の名前も変わりません。これらの項目は、対応した版の runtime（`magic-pocket` / `magic-pocket-rs`）が要ります。古い runtime は、知らない項目のある pocket.toml を読めずに起動に失敗するので、runtime を上げる deploy と同時か、その後に足してください（全 container の runtime が対象です）。
+
+S3 の権限を、使う prefix だけに絞る例:
+
+```toml
+[container.api.iam]
+s3 = false
+
+[container.api.iam.inline_policies.uploads]
+Version = "2012-10-17"
+
+[[container.api.iam.inline_policies.uploads.Statement]]
+Effect = "Allow"
+Action = ["s3:GetObject", "s3:PutObject"]
+Resource = "arn:aws:s3:::my-bucket/uploads/*"
+```
+
+#### DSQL を admin 以外で使う (dsql) {#container-iam-dsql}
+
+| 値 | role の権限 | `POCKET_DSQL_TOKEN` |
+|------|------|------|
+| `"admin"`（既定） | `dsql:DbConnectAdmin` | admin の接続用 |
+| `"connect"` | `dsql:DbConnect` | admin 以外の接続用 |
+| `"none"` | なし | 権限だけを外します。endpoint の環境変数とトークンの生成は `"admin"` と同じです（そのトークンでは接続できません） |
+
+`dsql = "connect"` を使う前に、DB の側の準備が要ります（pocket は行いません）。admin で接続し、DB role を作って Lambda の role と結び、テーブルの権限を与えます。
+
+```sql
+CREATE ROLE mcp_reader WITH LOGIN;
+AWS IAM GRANT mcp_reader TO 'arn:aws:iam::<account>:role/<Lambda の実行 role の名前>';
+GRANT USAGE ON SCHEMA app TO mcp_reader;
+GRANT SELECT ON ALL TABLES IN SCHEMA app TO mcp_reader;
+```
+
+- 接続するユーザー名はアプリが指定します（上の例なら `user="mcp_reader"`）。pocket が作るのはトークンだけです。`user="admin"` のままでは接続できません。
+- Lambda の実行 role の名前は `pocket permissions roles --stage=<stage>` で確かめられます。
+
+#### container ごとに別の role を使う (dedicated_role) {#container-iam-dedicated-role}
+
+`[iam] external_roles = false`（既定）では、role は元から container ごとに別です。`dedicated_role` は何も変えません。
+
+`external_roles = true` では、全 container が 1 つの role（`{prefix}lambda-role`）を共用し、その role には**共用する container の権限の和**が要ります。つまり、ある container に `s3 = false` を書いても、同じ role を使う他の container が S3 を使うなら、権限は減りません。実際に減らすには `dedicated_role = true` も付けます。
+
+- 専用の role の名前は `{prefix}lambda-role-<container 名>` です。IAM の role 名は 64 文字までなので、長い container 名では収まることを確かめてください。
+- 共用の role に要る権限から、その container の分が抜けます。
+- **deploy の前に、専用の role を作ってください**（`pocket permissions roles` が定義を出します）。role が無ければ、deploy は何も変えずに止まります。
+- scheduler / CodeBuild / AWS Backup の role は共用のままです。
+
+詳しくは [AWS 権限の「IAM role を事前に作る」](../permissions/aws.md#external-roles) を参照してください。
+
+#### 権限を足す (managed_policy_arns / inline_policies)
 
 ```toml
 [container.main.iam]
@@ -1470,16 +1556,11 @@ Action = "sts:AssumeRole"
 Resource = "arn:aws:iam::*:role/provisioner-role"
 ```
 
-| フィールド | 型 | デフォルト | 説明 |
-|-----------|------|----------|------|
-| `managed_policy_arns` | list[str] | `[]` | LambdaRole の ManagedPolicyArns に追加する AWS managed policy ARN の list |
-| `inline_policies` | dict[str, dict] | `{}` | LambdaRole の Policies に追加する inline policy。key は PolicyName の suffix (`resource_prefix` が前置される)、value は PolicyDocument の dict |
+`inline_policies` の value は標準的な IAM PolicyDocument の形式 (`Version` / `Statement` を含む dict) です。TOML の制約から `Statement` を複数行で書く場合は `[[container.main.iam.inline_policies.<name>.Statement]]` 形式の table array を使います。
 
-inline_policies の value は標準的な IAM PolicyDocument の形式 (`Version` / `Statement` を含む dict) です。TOML の制約から `Statement` を複数行で書く場合は `[[container.main.iam.inline_policies.<name>.Statement]]` 形式の table array を使います。
-
-!!! warning "宣言的な仕組みでカバーできない場合の最終手段"
-    まずは `use_s3` / `use_route53` / `use_ses` / `use_sqs` 等の service flag や `[container.main.secrets]` の `allowed_sm_resources` / `allowed_ssm_resources` で対応できないかを検討してください。
-    `container.<name>.iam` は admin tool 等で広い権限が必要なケース、もしくは magic-pocket が built-in でサポートしていない AWS サービスへの権限が必要な場合の逃げ道です。
+!!! warning "権限を足すのは、自動の権限でカバーできない場合の最終手段"
+    まずは [自動で付く権限](#container-iam-auto)（`[s3]` / `[ses]` や handler の `sqs` などの宣言）と、secret を読むための [`secrets.extra_resources`](#secretsextra_resources) で対応できないかを検討してください。
+    `managed_policy_arns` / `inline_policies` は admin tool 等で広い権限が必要なケース、もしくは magic-pocket が built-in でサポートしていない AWS サービスへの権限が必要な場合の逃げ道です。
 
 ### container.django
 
@@ -1645,6 +1726,7 @@ routes = [
 | `managed_assets` | str \| None | None | ステージ別アセットのディレクトリ（下記参照） |
 | `waf` | dict \| None | None | WAFv2 IP allowlist を attach（下記 [waf](#waf) 参照） |
 | `enable_origin_verify` | bool | `false` | **廃止予定（指定しても何も変わりません）**。lambda route があれば origin verify は常に有効です（下記 [origin verify](#origin-verify) 参照） |
+| `dedicated_origin_verify_secret` | bool | `false` | origin verify の secret を、この CloudFront と、lambda route の container だけのものにします（下記 [専用の secret を使う](#dedicated-origin-verify-secret) 参照） |
 
 ### cloudfront.basic_auth
 
@@ -2027,7 +2109,8 @@ viewer IP header 名はすべて magic-pocket の内部の取り決めで、利�
 
 1. **secret の生成と保存**: managed secret `POCKET_ORIGIN_VERIFY_SECRET`
    (`type = "origin_verify_secret"`) を project 共有の secret store に作り、lambda route に載せた
-   handler を持つ container の Lambda に env として入れます。利用者が secret を宣言する必要はありません。
+   handler を持つ container の Lambda に env として入れます。利用者が secret を宣言する必要はありません
+   （CloudFront ごとに別の値にするには [専用の secret](#dedicated-origin-verify-secret) を使います）。
 2. **CloudFront → origin の secret header**: CloudFront が origin への request に
    `X-Pocket-Origin-Verify` を付けます。viewer が同名の header を送っても CloudFront が上書きします。
 3. **API Gateway の Lambda authorizer**: lambda route に載せた handler の HTTP API の全 route に
@@ -2120,7 +2203,7 @@ MIDDLEWARE = [
 viewer の IP を読むのは middleware だけです（Lambda の入口は読みません）。secret header を
 確かめていない request の `X-Pocket-Viewer-Ip` は使いません。
 
-#### secret を作り直すとき (rotation)
+#### secret を作り直すとき (rotation) {#secret-rotation}
 
 secret を作り直したら、**`pocket deploy` で反映してください**（container → CloudFront の順に
 新しい値になります）。
@@ -2130,6 +2213,49 @@ secret を作り直したら、**`pocket deploy` で反映してください**�
 - CloudFront の stack だけを先に更新しないでください。新しい値を古い authorizer が拒否し、その
   結果が API Gateway に最長 1 時間キャッシュされます。
 - 照合結果のキャッシュ（3600 秒）があるので、作り直した後も古い値は最長 1 時間通ります。
+
+#### 専用の secret を使う (dedicated_origin_verify_secret) {#dedicated-origin-verify-secret}
+
+既定では、origin verify の secret は project × stage で 1 つです。lambda route に載る container は全部が同じ
+値を持つので、ある container の値が漏れると、別の CloudFront を通すはずの container にも直接 request を
+送れます。公開範囲や信頼の度合いが違う入口を分けたいときは、CloudFront ごとに専用の値にします。
+
+```toml
+[cloudfront.mcp]
+dedicated_origin_verify_secret = true
+routes = [
+    { type = "lambda", handler = "mcp.wsgi", is_default = true },
+]
+```
+
+- その CloudFront の lambda route が指す container は **1 つだけ**で、その container が他の CloudFront の
+  lambda route に載っていないことが要ります（満たさなければ、設定の検証で止まります）。
+- 環境変数の名前（`POCKET_ORIGIN_VERIFY_SECRET`）も middleware の使い方も変わりません。値の置き場所だけが、
+  project 共有の store から container の store（`{stage}-{project}-{name}-{namespace}`）に変わります。
+  `secrets.pocket_key_format` を変えている場合は、書式に `{namespace}` が要ります。
+- 対応した版の runtime が要ります（古い runtime は起動に失敗します。runtime を上げる deploy と
+  同時か、その後に足してください）。
+
+!!! warning "値を分けるだけでは、他の container から読めることがあります"
+    - `[iam] external_roles = true` の共用の role のままでは、同じ role を使う他の container から専用の値を
+      読めます。[`dedicated_role = true`](#container-iam-dedicated-role) も付けてください。
+    - 逆に、project 共有の store を読む container（`shared = true` の managed secret を持つ container と、
+      WAF の header 付き `allow_rules` がある project の全 container）は、専用の値を使っていても、
+      **共有の側**の値を読めます。両側を分けるなら、両方の CloudFront で宣言してください。
+
+!!! warning "動いている CloudFront に後から宣言する・外すとき"
+    [rotation](#secret-rotation) と同じように、container の更新から CloudFront の更新が終わるまでの数分、CloudFront 経由の
+    request が拒否されえます。新しい入口では最初から宣言しておくことを勧めます。
+
+宣言を外した後、その container に他の固有の managed secret（`shared` なしのもの）が無ければ、専用の secret は
+container の store に残ります。もう一度宣言すると、残っている値を使います。要らなければ消してください。
+
+```bash
+# store = "sm"（既定）
+aws secretsmanager delete-secret --secret-id "{stage}-{project}-{name}-{namespace}"
+# store = "ssm"
+aws ssm delete-parameter --name "/{stage}-{project}-{name}-{namespace}/POCKET_ORIGIN_VERIFY_SECRET"
+```
 
 #### 前の版から上げるとき {#origin-verify-upgrade}
 
@@ -2810,7 +2936,7 @@ namespace = "platform"   # 任意
 
 | フィールド | 型 | デフォルト | 説明 |
 |-----------|------|----------|------|
-| `external_roles` | bool | `false` | `true` なら pocket は IAM role（Lambda 実行 / scheduler / CodeBuild / AWS Backup の種別ごとに 1 つ）を作らず、事前に作られた role を名前で参照します。deploy 権限から IAM の書き込みを外せます |
+| `external_roles` | bool | `false` | `true` なら pocket は IAM role（Lambda 実行 / scheduler / CodeBuild / AWS Backup の種別ごとに 1 つ）を作らず、事前に作られた role を名前で参照します。deploy 権限から IAM の書き込みを外せます。Lambda 実行 role だけは、[`dedicated_role = true`](#container-iam-dedicated-role) で container ごとに分けられます |
 | `namespace` | string | `[general] namespace` | external の role 名 `{stage}-{project}-{namespace}-{kind}-role` の namespace だけを上書きします。他のリソース名は変わりません |
 
 必要な role と権限は `pocket permissions roles` が JSON で、名前だけは `pocket permissions role-names` が出力します。deploy は role が存在し pocket の service を信頼しているかだけを最初に検査し、policy の中身は見ません（充足は role の持ち主の責任）。使い方と既存 stage からの切り替え手順は [AWS 権限の「IAM role を事前に作る」](../permissions/aws.md#external-roles) を参照してください。

@@ -1,0 +1,11 @@
+{
+  "context": {
+    "env": {},
+    "project_name_fallback": "vector-prj"
+  },
+  "input": "tests/data/toml_errors/settings_dedicated_origin_verify_requires_lambda.toml",
+  "kind": "Value",
+  "message": "cloudfront.web: dedicated_origin_verify_secret には lambda route が必要です。",
+  "path": [],
+  "stage": "dev"
+}

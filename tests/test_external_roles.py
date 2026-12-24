@@ -36,3 +36,24 @@ def test_iam_namespace_changes_only_role_names(base_settings):
     context = Context.from_settings(base_settings)
     assert context.dsql is not None
     assert context.dsql.backup_role_name == "test-testprj-platform-backup-role"
+
+
+def test_external_role_names_adds_dedicated_roles(base_settings):
+    """dedicated_role の container だけ、専用の role の key が種別の後ろに増える。"""
+    base = external_role_names(base_settings)
+    base_settings.container = {
+        "web": settings.Container(dockerfile_path="Dockerfile"),
+        "mcp": settings.Container(
+            dockerfile_path="Dockerfile",
+            iam=settings.ContainerIam(dedicated_role=True),
+        ),
+        "api": settings.Container(
+            dockerfile_path="Dockerfile",
+            iam=settings.ContainerIam(dedicated_role=True),
+        ),
+    }
+    assert list(external_role_names(base_settings).items()) == [
+        *base.items(),
+        ("lambda:api", "test-testprj-pocket-lambda-role-api"),
+        ("lambda:mcp", "test-testprj-pocket-lambda-role-mcp"),
+    ]

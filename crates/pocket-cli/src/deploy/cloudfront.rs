@@ -203,11 +203,11 @@ impl<K: Stacks, A: CloudFrontAws, S: SecretStore> CloudFrontDeploy<'_, K, A, S> 
             }
         }
         kvs.retain(|(_, value)| !value.is_empty());
-        let origin_verify_secret = match ctx.secrets.as_ref() {
-            Some(view) if cf.enable_origin_verify => {
+        let origin_verify_secret = match template_secrets::cloudfront_origin_verify_view(ctx, cf) {
+            Some(view) => {
                 template_secrets::origin_verify_secret(&self.store.read(view).await?, sink)
             }
-            _ => String::new(),
+            None => String::new(),
         };
         let origin_verify_secret_missing =
             cf.enable_origin_verify && origin_verify_secret.is_empty();
@@ -1198,5 +1198,39 @@ mod tests {
         );
         assert!(lines.contains(&media.as_str()));
         assert!(!lines.iter().any(|line| line.contains("/assets/")));
+    }
+
+    /// 専用の宣言をした cloudfront の secret header は、それぞれの container store の値になる
+    #[test]
+    fn test_dedicated_origin_verify_header_comes_from_container_store() {
+        let ctx = vector_context("toml_vectors/container_isolation.prod");
+        let key = template_secrets::ORIGIN_VERIFY_SECRET_KEY;
+        let store = FakeStore::default()
+            .with("prod-iso-pocket", json!({key: "of-shared"}))
+            .with("prod-iso-mcp-pocket", json!({key: "of-mcp"}))
+            .with("prod-iso-api-pocket", json!({key: "of-api"}));
+        let (stacks, aws) = (FakeStacks::default(), FakeAws::default());
+        let deploy = CloudFrontDeploy {
+            stacks: &stacks,
+            aws: &aws,
+            store: &store,
+            waits: fast(),
+        };
+        let mut sink = Recorded::default();
+        for (name, want) in [("mcp", "of-mcp"), ("api", "of-api"), ("web", "of-shared")] {
+            let body = run(deploy.template(&ctx, name, &mut sink))
+                .expect(name)
+                .body;
+            assert!(
+                body.contains(&format!("HeaderValue: \"{want}\"")),
+                "{name}: {body}"
+            );
+        }
+        // 専用の値が無ければ、共有の値で代用せずに、何も書かずに止まる
+        store.managed.borrow_mut().remove("prod-iso-mcp-pocket");
+        let error = run(deploy.update(&ctx, "mcp", &mut sink)).expect_err("失敗");
+        assert!(error.to_string().contains(key), "{error}");
+        assert!(stacks.writes().is_empty());
+        assert!(aws.calls().is_empty());
     }
 }

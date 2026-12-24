@@ -255,7 +255,7 @@ impl<A: ContainerAws, L: LambdaApi, S: SecretStore> ContainerDeploy<'_, A, L, S>
         if !c.use_origin_verify {
             return Ok(());
         }
-        let secrets = match ctx.secrets.as_ref() {
+        let secrets = match template_secrets::container_origin_verify_view(ctx, c) {
             Some(view) => self.store.read(view).await?,
             None => Default::default(),
         };
@@ -913,6 +913,39 @@ routes = [{ is_default = true, type = "lambda", handler = "main.wsgi" }]
         assert!(stored[SHARED_SECRETS]
             .get(template_secrets::ORIGIN_VERIFY_SECRET_KEY)
             .is_some_and(Json::is_string));
+    }
+
+    /// 専用の origin verify の secret は container store の値を見る。共有の store に値が
+    /// あっても代用しない
+    #[tokio::test]
+    async fn test_dedicated_origin_verify_secret_is_required_in_container_store() {
+        let route = LAMBDA_ROUTE.replace(
+            "[cloudfront.web]",
+            "[cloudfront.web]\ndedicated_origin_verify_secret = true",
+        );
+        let ctx = context_from_toml(&toml(&route), "prod");
+        assert!(main(&ctx).dedicated_origin_verify);
+        let fake = Fake::default();
+        let key = template_secrets::ORIGIN_VERIFY_SECRET_KEY;
+        let value = |text: &str| {
+            let mut secrets = ManagedSecrets::new();
+            secrets.insert(key.to_string(), Json::from(text));
+            secrets
+        };
+        fake.secrets
+            .borrow_mut()
+            .insert(SHARED_SECRETS.to_string(), value("shared"));
+        let check = deploy(&fake)
+            .require_origin_verify_secret(&ctx, main(&ctx))
+            .await;
+        assert!(check.unwrap_err().to_string().contains(key));
+        fake.secrets
+            .borrow_mut()
+            .insert(SECRETS.to_string(), value("own"));
+        deploy(&fake)
+            .require_origin_verify_secret(&ctx, main(&ctx))
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

@@ -5,6 +5,7 @@ from functools import cache
 from typing import TYPE_CHECKING
 
 import boto3
+from botocore.exceptions import ClientError
 
 from pocket.general_context import GeneralContext
 
@@ -187,6 +188,8 @@ def _set_rds_database_url():
 def _set_dsql_token() -> str | None:
     """POCKET_DSQL_ENDPOINT があれば IAM 認証トークンを生成し POCKET_DSQL_TOKEN に設定。
 
+    `[container.<name>.iam] dsql = "connect"` の container (POCKET_DSQL_ACCESS =
+    connect) では admin 以外の接続用のトークンを作る。
     DSQL 未設定 (endpoint/region が無い) 場合は None を返す。
     """
     dsql_endpoint = os.environ.get("POCKET_DSQL_ENDPOINT")
@@ -194,7 +197,10 @@ def _set_dsql_token() -> str | None:
     if not dsql_endpoint or not dsql_region:
         return None
     client = boto3.client("dsql", region_name=dsql_region)
-    token = client.generate_db_connect_admin_auth_token(dsql_endpoint, dsql_region)
+    if os.environ.get("POCKET_DSQL_ACCESS") == "connect":
+        token = client.generate_db_connect_auth_token(dsql_endpoint, dsql_region)
+    else:
+        token = client.generate_db_connect_admin_auth_token(dsql_endpoint, dsql_region)
     os.environ["POCKET_DSQL_TOKEN"] = token
     return token
 
@@ -245,8 +251,19 @@ def _get_hosts(c_context: ContainerContext) -> dict[str, str | None]:
     return data
 
 
-def _get_queueurls(c_context: ContainerContext) -> dict[str, str | None]:
-    """SQS get_queue_url で queue URL を取得"""
+# sqs:GetQueueUrl が権限不足のときの error code (旧 query protocol と JSON protocol)
+_ACCESS_DENIED_CODES = ("AccessDenied", "AccessDeniedException")
+
+
+def _get_queueurls(
+    c_context: ContainerContext, *, is_own: bool
+) -> dict[str, str | None]:
+    """SQS get_queue_url で queue URL を取得
+
+    他 container の queue は、権限が無ければ警告だけにして起動を続ける (container ごとに
+    role を絞ると、使わない queue の権限が無いのは正常)。自 container の queue の権限
+    不足は設定の誤りなので、そのまま起動を止める。
+    """
     data: dict[str, str | None] = {}
     # client は 1 つ作って使い回す (except 節での再生成はたまたま同一クラスに
     # 解決されているだけで壊れやすい)
@@ -257,6 +274,16 @@ def _get_queueurls(c_context: ContainerContext) -> dict[str, str | None]:
                 res = sqs.get_queue_url(QueueName=handler.sqs.name)
                 data[key] = res["QueueUrl"]
             except sqs.exceptions.QueueDoesNotExist:
+                data[key] = None
+            except ClientError as e:
+                code = e.response.get("Error", {}).get("Code")
+                if is_own or code not in _ACCESS_DENIED_CODES:
+                    raise
+                echo.warning(
+                    "container '%s' の queue '%s' の URL を引く権限がありません (%s)。"
+                    " この queue の URL の環境変数は設定しません。"
+                    % (c_context.name, handler.sqs.name, code)
+                )
                 data[key] = None
         else:
             data[key] = None
@@ -300,7 +327,7 @@ def _set_container_resource_envs(
         if is_own:
             os.environ["POCKET_%s_HOST" % lambda_key.upper()] = host
             os.environ["POCKET_%s_ENDPOINT" % lambda_key.upper()] = "https://%s" % host
-    for lambda_key, queueurl in _get_queueurls(c_ctx).items():
+    for lambda_key, queueurl in _get_queueurls(c_ctx, is_own=is_own).items():
         if not queueurl:
             continue
         qualified = "%s_%s" % (c_name.upper(), lambda_key.upper())
