@@ -162,7 +162,10 @@ impl<S: SecretStore> Mediator<'_, S> {
     ///
     /// shared store では、container store へ移った (shared でない) 宣言済みの key を
     /// 残す。旧 stack の Lambda が切り替えまで旧パスを読み続けるためで、その残骸は
-    /// deploy 成功後の掃除 (確認付き) が消す
+    /// deploy 成功後の掃除 (確認付き) が消す。
+    ///
+    /// container store では、専用の origin verify の secret を宣言が無くても残す。宣言を
+    /// 外した deploy でも、旧 stack の Lambda が切り替えまで読み続けるため
     async fn cleanup_orphaned_secrets(&self, sink: &mut dyn Sink) -> Result<()> {
         if let Some(shared) = &self.ctx.secrets {
             let mut expected: BTreeSet<&String> = shared.managed.keys().collect();
@@ -173,9 +176,11 @@ impl<S: SecretStore> Mediator<'_, S> {
             }
             self.delete_orphans(sink, shared, &expected).await?;
         }
+        let origin_verify = ORIGIN_VERIFY_SECRET_KEY.to_string();
         for (_, container) in self.ctx.container.iter() {
             if let Some(view) = &container.secrets {
-                let expected: BTreeSet<&String> = view.managed.keys().collect();
+                let mut expected: BTreeSet<&String> = view.managed.keys().collect();
+                expected.insert(&origin_verify);
                 self.delete_orphans(sink, view, &expected).await?;
             }
         }
@@ -705,5 +710,26 @@ routes = [{ is_default = true, type = "lambda", handler = "web.wsgi" }]
             FakeStore::default().with(SHARED, json!({"SECRET_KEY": "s", "WEB_ONLY": "legacy"}));
         ensure(&ctx, &store).0.expect("ensure");
         assert_eq!(store.secrets(WEB)["WEB_ONLY"], "legacy");
+    }
+
+    /// 専用の宣言を外しても、container store の値は消さない (旧 stack の Lambda が、container の
+    /// 更新まで読み続ける)。他の、宣言に無い key は今までどおり消す
+    #[test]
+    fn test_dedicated_origin_verify_is_kept_after_undeclared() {
+        let ctx = context_from_toml(TWO_CONTAINERS, "prod");
+        let view = ctx.container.get("web").expect("web").secrets.as_ref();
+        assert!(!view
+            .expect("view")
+            .managed
+            .contains_key(ORIGIN_VERIFY_SECRET_KEY));
+        let store = FakeStore::default().with(
+            WEB,
+            json!({"WEB_ONLY": "w", ORIGIN_VERIFY_SECRET_KEY: "own", "ORPHAN": "o"}),
+        );
+        ensure(&ctx, &store).0.expect("ensure");
+        let left = store.secrets(WEB);
+        assert_eq!(left["WEB_ONLY"], "w");
+        assert_eq!(left[ORIGIN_VERIFY_SECRET_KEY], "own");
+        assert!(!left.contains_key("ORPHAN"), "{left:?}");
     }
 }

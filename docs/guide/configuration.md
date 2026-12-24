@@ -1470,7 +1470,7 @@ pocket は、pocket.toml の宣言から次の権限を Lambda 実行 role に�
 | `[ses]` | `AmazonSESFullAccess` | — |
 | `[container.<name>.vpc.efs]` | `AmazonElasticFileSystemFullAccess` | — |
 
-`[s3]` / `[dsql]` / `[ses]` は stage に 1 つの宣言なので、宣言すると**全 container** の role に権限が付きます。使わない container では外せます。
+`[s3]` / `[dsql]` / `[ses]` は stage に 1 つの宣言なので、宣言すると**全 container** の role に権限が付きます。このうち S3・Route 53・DSQL の権限は、使わない container で外せます（「—」のものを外す設定はありません）。
 
 ```toml
 [container.mcp.iam]
@@ -2247,11 +2247,16 @@ routes = [
     [rotation](#secret-rotation) と同じように、container の更新から CloudFront の更新が終わるまでの数分、CloudFront 経由の
     request が拒否されえます。新しい入口では最初から宣言しておくことを勧めます。
 
-宣言を外した後、その container に他の固有の managed secret（`shared` なしのもの）が無ければ、専用の secret は
-container の store に残ります。もう一度宣言すると、残っている値を使います。要らなければ消してください。
+専用の値は **container に結び付きます**。同じ container を別の `[cloudfront.<name>]` に載せ替えても、値は
+変わりません。古い CloudFront を残したままだと、そこからも request が通り続けます。設定から外す前に
+`pocket resource cloudfront destroy --name=<name>` で消すか、secret を[作り直して](#secret-rotation)ください。
+
+宣言を外した後も、専用の secret は container の store に残ります（更新が終わるまで、動いている Lambda が読む
+ため）。もう一度宣言すると、残っている値を使います。要らなければ、deploy が済んだ後に消してください。
 
 ```bash
-# store = "sm"（既定）
+# store = "sm"（既定）。その container に他の managed secret（shared なし）が無いとき。
+# 1 つの secret に JSON で入っているので、他にもあるときは、この key だけを値から取り除く
 aws secretsmanager delete-secret --secret-id "{stage}-{project}-{name}-{namespace}"
 # store = "ssm"
 aws ssm delete-parameter --name "/{stage}-{project}-{name}-{namespace}/POCKET_ORIGIN_VERIFY_SECRET"

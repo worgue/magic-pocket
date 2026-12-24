@@ -366,10 +366,17 @@ pocket permissions roles --stage=prod --account-id=123456789012  # sts を呼ば
 - `assume_role_policy` は `CreateRole` の `AssumeRolePolicyDocument`、`inline_policies` の各項目は
   `PutRolePolicy` の `PolicyName` / `PolicyDocument` にそのまま渡せます（CloudFormation の変数は展開済み）。
   出力どおりに作るのが最も簡単ですが、同じ権限を含む別の policy で組んでも構いません
-- 出力は `pocket.toml` と account / region だけで決まり、AWS 上のリソースの状態には依存しません。
+- 出力は `pocket.toml` と account / region で決まり、下の managed secret を除いて、AWS 上のリソースの状態には
+  依存しません。
   DB（RDS / DSQL）をまだ作っていない stage でも、最終形の role を先に作れます。DB の権限は、
   作成時に AWS が乱数で決める ARN ではなく、タグ（RDS の secret に付く
   `aws:rds:primaryDBClusterArn`、DSQL cluster の `Name`）で対象を絞っています
+- **managed secret を Secrets Manager（`secrets.store = "sm"`。既定）に置く場合は、secret を先に作ってから
+  出力してください**。まだ無い secret は ARN が決まらないので、警告を出して、その読み取り権限を出力に
+  含めません（そのまま role を作ると、Lambda が起動時に secret を読めずに止まります）。
+  `pocket resource container secrets create-pocket-managed --stage=<stage>` が、足りない secret だけを
+  作ります。新しい stage のほか、container に初めて固有の managed secret を足すとき
+  （`dedicated_origin_verify_secret = true` を含む）も同じです。`"ssm"` では要りません
 
 role は **種別ごとに 1 つ**（全 container で共用。Lambda 実行 role だけは container ごとに分けられます）で、stage の構成に応じて次のものが出ます。
 
@@ -401,7 +408,8 @@ s3 = false
 
 - `pocket permissions roles` は、専用の role をその container の権限だけで出し、共用の role からは
   その container の権限を除きます。
-- **専用の role を作ってから deploy してください**。無ければ、deploy は何も変えずに止まります。共用の role
+- **専用の role を作ってから deploy してください**（Secrets Manager を使うなら、その前に managed secret を
+  作ります。[上の注意](#external-roles)）。role が無ければ、deploy は何も変えずに止まります。共用の role
   から権限を減らすのは、その container が専用の role に切り替わった後（deploy の後）にしてください。
 - `iam:PassRole` を role で絞っているなら、専用の role も対象に足してください。
 - IAM の role 名は 64 文字までです。`{prefix}lambda-role-<container 名>` が収まることを確かめてください。

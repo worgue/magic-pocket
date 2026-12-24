@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use aws_sdk_sqs::error::ProvideErrorMetadata;
+use aws_sdk_sqs::operation::get_queue_url::GetQueueUrlError;
 use tracing::{info, warn};
 
 use crate::config::{HandlerConfig, PocketConfig};
@@ -206,30 +207,21 @@ async fn get_queueurls(
                     result.insert(key.to_string(), resp.queue_url().map(|s| s.to_string()));
                 }
                 Err(e) => {
-                    let service_error = e.as_service_error();
-                    let missing = QueueUrlError {
-                        does_not_exist: service_error
-                            .is_some_and(|se| se.is_queue_does_not_exist()),
-                        code: service_error.and_then(|se| se.code()),
-                        detail: aws_sdk_sqs::error::DisplayErrorContext(&e).to_string(),
-                    };
-                    result.insert(
-                        key.to_string(),
-                        missing_queueurl(container_name, &sqs.name, is_own, &missing)?,
-                    );
+                    let detail = aws_sdk_sqs::error::DisplayErrorContext(&e).to_string();
+                    let url = missing_queueurl(
+                        container_name,
+                        &sqs.name,
+                        is_own,
+                        e.as_service_error(),
+                        &detail,
+                    )?;
+                    result.insert(key.to_string(), url);
                 }
             }
         }
     }
 
     Ok(result)
-}
-
-/// `GetQueueUrl` の失敗のうち、続行か停止かの判定に使う部分
-struct QueueUrlError<'a> {
-    does_not_exist: bool,
-    code: Option<&'a str>,
-    detail: String,
 }
 
 /// queue の URL を引けなかったときの扱い (Python の `_get_queueurls` と同じ)。
@@ -243,27 +235,29 @@ fn missing_queueurl(
     container_name: &str,
     queue_name: &str,
     is_own: bool,
-    error: &QueueUrlError,
+    error: Option<&GetQueueUrlError>,
+    detail: &str,
 ) -> Result<Option<String>> {
-    if error.does_not_exist {
+    if error.is_some_and(|e| e.is_queue_does_not_exist()) {
         warn!("Queue does not exist: {}", queue_name);
         return Ok(None);
     }
     // 旧 query protocol と JSON protocol の 2 表記
-    let access_denied = matches!(error.code, Some("AccessDenied" | "AccessDeniedException"));
+    let code = error.and_then(|e| e.code());
+    let access_denied = matches!(code, Some("AccessDenied" | "AccessDeniedException"));
     if !is_own && access_denied {
         warn!(
             "container '{}' の queue '{}' の URL を引く権限がありません ({})。\
              この queue の URL の環境変数は設定しません。",
             container_name,
             queue_name,
-            error.code.unwrap_or_default()
+            code.unwrap_or_default()
         );
         return Ok(None);
     }
     Err(PocketError::Sqs(format!(
         "get_queue_url failed for {}: {}",
-        queue_name, error.detail
+        queue_name, detail
     )))
 }
 
@@ -326,31 +320,28 @@ mod tests {
         assert_eq!(capitalize("myWorker"), "Myworker");
     }
 
-    fn queue_error(does_not_exist: bool, code: Option<&str>) -> QueueUrlError<'_> {
-        QueueUrlError {
-            does_not_exist,
-            code,
-            detail: "detail".to_string(),
-        }
-    }
-
     #[test]
     fn test_missing_queueurl_continues_or_stops() {
-        let judge = |is_own: bool, error: QueueUrlError| {
-            missing_queueurl("web", "dev-prj-web-worker", is_own, &error)
+        use aws_sdk_sqs::error::ErrorMetadata;
+        use aws_sdk_sqs::types::error::QueueDoesNotExist;
+
+        let denied =
+            |code: &str| GetQueueUrlError::generic(ErrorMetadata::builder().code(code).build());
+        let judge = |is_own: bool, error: Option<&GetQueueUrlError>| {
+            missing_queueurl("web", "dev-prj-web-worker", is_own, error, "detail")
         };
         for code in ["AccessDenied", "AccessDeniedException"] {
             // 他 container の queue の権限不足だけ、env を入れずに続ける
-            assert_eq!(judge(false, queue_error(false, Some(code))).unwrap(), None);
-            let error = judge(true, queue_error(false, Some(code))).unwrap_err();
+            assert_eq!(judge(false, Some(&denied(code))).unwrap(), None);
+            let error = judge(true, Some(&denied(code))).unwrap_err();
             assert!(error.to_string().contains("dev-prj-web-worker"), "{error}");
         }
+        let gone = GetQueueUrlError::QueueDoesNotExist(QueueDoesNotExist::builder().build());
         for is_own in [true, false] {
-            let gone = queue_error(true, Some("AWS.SimpleQueueService.NonExistentQueue"));
-            assert_eq!(judge(is_own, gone).unwrap(), None);
-            // 他のエラーと、応答を読めないエラー (code なし) は止める
-            assert!(judge(is_own, queue_error(false, Some("RequestThrottled"))).is_err());
-            assert!(judge(is_own, queue_error(false, None)).is_err());
+            assert_eq!(judge(is_own, Some(&gone)).unwrap(), None);
+            // 他のエラーと、service の応答でないエラー (通信の失敗など) は止める
+            assert!(judge(is_own, Some(&denied("RequestThrottled"))).is_err());
+            assert!(judge(is_own, None).is_err());
         }
     }
 }
