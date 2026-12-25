@@ -4,6 +4,20 @@
 書き方は[Keep a Changelog](http://keepachangelog.com/en/1.0.0/)に基づきます。<br>
 バージョンは[Semantic Versioning](http://semver.org/spec/v2.0.0.html)に従います。
 
+## 版を飛ばして上げるとき
+
+間の版の「破壊的変更」をすべて確かめてください。そのうち、**新しい版で deploy する前に作業が要るもの**は次のとおりです
+（詳細は各版の節にあります）。
+
+| 今の版 | 先に行うこと | 書いてある版 |
+|---|---|---|
+| 0.47 以前 | Dockerfile の `COPY pocket.runtime.toml` を `COPY pocket.toml` に変え、pocket.toml の値を型どおりに直す | 0.48.0 |
+| 0.48 以前 | Neon / TiDB / Upstash を使っている場合は、接続 URL の用意の方法を移す | 0.49.0 |
+| 0.48 以前 | `magic-pocket-cli` 0.49.0 の `pocket migrate` を全ステージで実行する（0.50.0 以降の CLI にはありません） | 0.50.0 |
+| 0.49 以前 | CLI を、Python 版から単一のバイナリの `pocket` に入れ替える | 0.50.0 |
+| 0.51 以前 | CloudFront の lambda route がある場合は、`external_roles = true` なら role に権限を足し、`enable_origin_verify = true` でなかったステージで `pocket migrate-origin-verify` を実行する。API Gateway の URL を直接使う handler には `allow_direct = true` を付ける | 0.52.0 |
+| 0.52 以前 | WAF の `rate_limits` の `path` に `//`・`/./`・`/../`・`%` を含む値があれば、正規化した形に直す | 0.53.0 |
+
 ## [0.53.0](https://github.com/worgue/magic-pocket/releases/tag/0.53.0) - 2026-12-25
 
 ### Added
