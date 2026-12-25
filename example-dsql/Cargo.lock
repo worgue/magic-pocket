@@ -2240,7 +2240,7 @@ dependencies = [
 [[package]]
 name = "magic-pocket-rs"
 version = "0.1.0"
-source = "git+https://github.com/worgue/magic-pocket.git?tag=0.52.0#91b63319fff541b6bec9e3d689cd116b780cfbba"
+source = "git+https://github.com/worgue/magic-pocket.git?tag=0.53.0#f1c6798b67d20800a22dece9bfeb9d3ad6d29c6b"
 dependencies = [
  "aws-config",
  "aws-sdk-cloudformation",
@@ -2264,7 +2264,7 @@ dependencies = [
 [[package]]
 name = "magic-pocket-settings"
 version = "0.1.0"
-source = "git+https://github.com/worgue/magic-pocket.git?tag=0.52.0#91b63319fff541b6bec9e3d689cd116b780cfbba"
+source = "git+https://github.com/worgue/magic-pocket.git?tag=0.53.0#f1c6798b67d20800a22dece9bfeb9d3ad6d29c6b"
 dependencies = [
  "regex",
  "serde",
