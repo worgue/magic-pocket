@@ -355,6 +355,7 @@ impl InboundDomainAws for AwsInboundDomain<'_> {
 mod tests {
     use std::cell::RefCell;
 
+    use aws_smithy_mocks::mock;
     use serde_json::json;
 
     use super::*;
@@ -362,41 +363,51 @@ mod tests {
     use crate::deploy::stacks::fake::FakeStacks;
     use crate::stack::testing::vector_context;
     use crate::status::sink::{Recorded, Stream, Style};
-    use crate::testing::http::HttpRecorder;
-    use crate::testing::{http_sdk, REGION};
+    use crate::testing::{mock_sdk, REGION};
 
-    /// `body` を返す SES に対する `verification_status` の結果
-    async fn verification_status_of(body: &'static str) -> Result<Option<String>> {
-        let ses = HttpRecorder::start(200, body);
-        let sdk = http_sdk(&ses.url);
+    /// SES が HTTP 200 で `body` を返したときの `verification_status` (本文は SDK が実際に読む)
+    async fn verification_status_of(body: &str) -> Result<Option<String>> {
+        let identity = mock!(aws_sdk_sesv2::Client::get_email_identity)
+            .match_requests(|input| input.email_identity() == Some("mail.example.com"))
+            .sequence()
+            .http_status(200, Some(body.to_string()))
+            .build();
+        let sdk = mock_sdk(&[&identity]);
         let status = AwsInboundDomain { sdk: &sdk }
             .verification_status(REGION, "mail.example.com")
             .await;
-        let requests = ses.requests();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].method, "GET");
-        assert_eq!(requests[0].path, "/v2/email/identities/mail.example.com");
+        assert_eq!(identity.num_calls(), 1);
         status
     }
 
     /// カスタムの MAIL FROM が無い identity では、実 AWS は `MailFromDomainStatus` を null で返す。
-    /// SDK はこれを必須として扱って応答全体を読めないが、検証の状態は読める
-    #[tokio::test(flavor = "multi_thread")]
+    /// SDK はこれを必須として扱って応答全体を読めないが、検証の状態は応答のとおりに読める
+    #[tokio::test]
     async fn test_verification_status_without_custom_mail_from() {
-        let status = verification_status_of(
-            r#"{"DkimAttributes":{"SigningEnabled":true,"Status":"SUCCESS","Tokens":["a","b","c"]},
-                "FeedbackForwardingStatus":true,"IdentityType":"DOMAIN",
-                "MailFromAttributes":{"BehaviorOnMxFailure":"USE_DEFAULT_VALUE",
-                "MailFromDomain":null,"MailFromDomainStatus":null},
-                "Policies":{},"Tags":[],"VerificationStatus":"SUCCESS",
-                "VerifiedForSendingStatus":true}"#,
-        )
-        .await;
-        assert_eq!(status.unwrap().as_deref(), Some("SUCCESS"));
+        for expected in ["SUCCESS", "PENDING"] {
+            let body = json!({
+                "DkimAttributes": {
+                    "SigningEnabled": true, "Status": expected, "Tokens": ["a", "b", "c"],
+                },
+                "FeedbackForwardingStatus": true,
+                "IdentityType": "DOMAIN",
+                "MailFromAttributes": {
+                    "BehaviorOnMxFailure": "USE_DEFAULT_VALUE",
+                    "MailFromDomain": null,
+                    "MailFromDomainStatus": null,
+                },
+                "Policies": {},
+                "Tags": [],
+                "VerificationStatus": expected,
+                "VerifiedForSendingStatus": expected == "SUCCESS",
+            });
+            let status = verification_status_of(&body.to_string()).await;
+            assert_eq!(status.unwrap().as_deref(), Some(expected));
+        }
     }
 
     /// 検証の状態も読めない応答は、SDK の error のまま返す
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn test_verification_status_rejects_unreadable_response() {
         for body in [
             "<html>proxy</html>",
