@@ -18,7 +18,7 @@
 | 0.51 以前 | CloudFront の lambda route がある場合は、`external_roles = true` なら role に権限を足し、`enable_origin_verify = true` でなかったステージで `pocket migrate-origin-verify` を実行する。API Gateway の URL を直接使う handler には `allow_direct = true` を付ける | 0.52.0 |
 | 0.52 以前 | WAF の `rate_limits` の `path` に `//`・`/./`・`/../`・`%` を含む値があれば、正規化した形に直す | 0.53.0 |
 
-## [Unreleased]
+## [0.54.0](https://github.com/worgue/magic-pocket/releases/tag/0.54.0) - 2026-12-31
 
 ### Added
 - **`pocket resource cloudfront-waf update`**: `[cloudfront.<name>.waf]` の宣言だけを、stage 全体の deploy を
