@@ -5,17 +5,15 @@
 //! 変わっているときだけ更新して待つ。WAF と鍵は template に managed secret の値が
 //! 入るので、先に secret を用意する。
 
-use std::collections::BTreeMap;
-
 use anyhow::{bail, Context as _, Result};
 use magic_pocket_settings::context::{CloudFrontContext, CloudFrontWafRateLimitContext, Context};
 
 use super::mediator::{Mediator, SecretsReady};
-use super::secret_store::SecretStore;
+use super::secret_store::{ManagedSecrets, SecretStore};
 use super::stacks::{self, Stacks};
 use super::template_secrets;
 use crate::stack::cloudfront as cf_stack;
-use crate::stack::ops::{template_synced, ResourceStatus, WaitOptions};
+use crate::stack::ops::{ensure_applied, template_synced, ResourceStatus, WaitOptions};
 use crate::stack::StackTemplate;
 use crate::status::sink::Sink;
 
@@ -70,6 +68,35 @@ pub fn find_cloudfront<'c>(ctx: &'c Context, name: &str) -> Result<&'c CloudFron
     ctx.cloudfront
         .get(name)
         .with_context(|| format!("cloudfront '{name}' がこの stage に設定されていません。"))
+}
+
+/// allow_rules の header secret の key (無ければ空)
+pub fn waf_header_keys(cf: &CloudFrontContext) -> &[String] {
+    cf.waf
+        .as_ref()
+        .map(|waf| waf.header_secret_keys.as_slice())
+        .unwrap_or_default()
+}
+
+/// WAF の template を、store の中身から header secret の値を入れて描く。値が足りなければ止める
+pub fn waf_stack_from_store(
+    cf: &CloudFrontContext,
+    stored: &ManagedSecrets,
+) -> Result<StackTemplate> {
+    let keys = waf_header_keys(cf);
+    let values = template_secrets::waf_allow_secret_values(keys, stored);
+    let missing: Vec<&str> = keys
+        .iter()
+        .filter(|key| !values.contains_key(*key))
+        .map(String::as_str)
+        .collect();
+    if !missing.is_empty() {
+        bail!(
+            "waf allow secret が managed secrets に見つかりません: {}",
+            missing.join(", ")
+        );
+    }
+    cf_stack::waf_stack(cf, &values)
 }
 
 impl<K: Stacks, S: SecretStore> EdgeDeploy<'_, K, S> {
@@ -164,41 +191,24 @@ impl<K: Stacks, S: SecretStore> EdgeDeploy<'_, K, S> {
         sink: &mut dyn Sink,
         reload: impl FnOnce() -> Result<Context>,
     ) -> Result<(Context, StackTemplate)> {
-        let keys: Vec<String> = find_cloudfront(ctx, name)?
-            .waf
-            .as_ref()
-            .map(|waf| waf.header_secret_keys.clone())
-            .unwrap_or_default();
-        if keys.is_empty() {
-            let stack = cf_stack::waf_stack(find_cloudfront(ctx, name)?, &BTreeMap::new())?;
+        let cf = find_cloudfront(ctx, name)?;
+        if waf_header_keys(cf).is_empty() {
+            let stack = waf_stack_from_store(cf, &ManagedSecrets::new())?;
             return Ok((ctx.clone(), stack));
         }
         let SecretsReady(ctx) = self
             .mediator(ctx)
             .ensure_pocket_managed_secrets(sink, reload)
             .await?;
-        let values = match ctx.secrets.as_ref() {
+        let stored = match ctx.secrets.as_ref() {
             // settings の検査を通っていれば到達しない
             None => {
                 sink.warning("container secrets is not configured.");
-                BTreeMap::new()
+                ManagedSecrets::new()
             }
-            Some(view) => {
-                template_secrets::waf_allow_secret_values(&keys, &self.store.read(view).await?)
-            }
+            Some(view) => self.store.read(view).await?,
         };
-        let missing: Vec<&str> = keys
-            .iter()
-            .filter(|key| !values.contains_key(*key))
-            .map(String::as_str)
-            .collect();
-        if !missing.is_empty() {
-            bail!(
-                "waf allow secret が managed secrets に見つかりません: {}",
-                missing.join(", ")
-            );
-        }
-        let stack = cf_stack::waf_stack(find_cloudfront(&ctx, name)?, &values)?;
+        let stack = waf_stack_from_store(find_cloudfront(&ctx, name)?, &stored)?;
         Ok((ctx, stack))
     }
 
@@ -248,6 +258,15 @@ impl<K: Stacks, S: SecretStore> EdgeDeploy<'_, K, S> {
         echo_allow_rules(cf, sink);
         self.update_stack(&stack, "cloudfront_waf", self.waits.waf)
             .await
+    }
+
+    /// 描いた template を WAF の stack に反映し、rollback されていないことを確かめる
+    /// (この後に、使わなくなった secret を消す)
+    pub async fn waf_apply(&self, stack: &StackTemplate) -> Result<()> {
+        self.update_stack(stack, "cloudfront_waf", self.waits.waf)
+            .await?;
+        let updated = self.stacks.describe(&stack.region, &stack.name).await?;
+        ensure_applied(updated.as_ref(), stack)
     }
 
     /// WAF の stack を名前で消す (pocket.toml の waf 宣言を消した後でも消せるように、
@@ -325,7 +344,7 @@ impl<K: Stacks, S: SecretStore> EdgeDeploy<'_, K, S> {
 }
 
 /// rate_limits は全ルールの先頭で効くので、deploy のたびに一覧を見せる
-fn echo_rate_limits(cf: &CloudFrontContext, sink: &mut dyn Sink) {
+pub fn echo_rate_limits(cf: &CloudFrontContext, sink: &mut dyn Sink) {
     let Some(waf) = cf.waf.as_ref().filter(|waf| !waf.rate_limits.is_empty()) else {
         return;
     };
@@ -343,7 +362,7 @@ fn echo_rate_limits(cf: &CloudFrontContext, sink: &mut dyn Sink) {
 }
 
 /// allow_rules は WAF を弱める宣言なので、deploy のたびに一覧を見せる
-fn echo_allow_rules(cf: &CloudFrontContext, sink: &mut dyn Sink) {
+pub fn echo_allow_rules(cf: &CloudFrontContext, sink: &mut dyn Sink) {
     let Some(waf) = cf.waf.as_ref().filter(|waf| !waf.allow_rules.is_empty()) else {
         return;
     };

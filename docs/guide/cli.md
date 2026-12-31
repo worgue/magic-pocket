@@ -811,7 +811,8 @@ pocket django storage upload management --stage=dev
 | `dsql` | `backup`（`--vault` / `--iam-role-arn` / `--retention-days` / `--watch`）/ `backup-status`（`--job-id` / `--watch`）/ `restore`（recovery point の ARN か `--latest`、`--yes` / `--skip-backup`。再開は `--resume --job-id`）/ `restore-status`（`--job-id`）。手順は [dsql](#dsql) と同じ |
 | `neon` | `context` / `status` / `create` / `reset-database` / `branch-out`（`--base-stage`）/ `delete`（`-y`）/ `store-url`（`--key` / `--force`）/ `url`（`--live`）。API key は環境変数 `NEON_API_KEY` から読む。**実験的**（Neon の実アカウントでは確認していない。[neon](#neon)） |
 | `cloudfront` | `yaml` / `context` / `status` / `create` / `update` / `destroy`（`-y`）/ `upload`（`--skip-build`）/ `prune`（`--route` / `--dry-run` / `-y`）。`--name` を省略すると全部 |
-| `cloudfront-keys` / `cloudfront-waf` | `yaml` / `status` / `destroy`（`-y`） |
+| `cloudfront-keys` | `yaml` / `status` / `destroy`（`-y`） |
+| `cloudfront-waf` | `yaml` / `status` / `update`（`--dry-run`）/ `destroy`（`-y`）。`--name` を省略すると waf 宣言のある全部 |
 | `inbound` | `status` / `yaml` / `reconcile` / `destroy`（`-y`）/ `copy`（`--receipt-id` / `--to-stage` / `--to-name`）/ `import`（`--manifest-key` / `--handler`）/ `redrive`（`--queue delivery\|worker` / `--limit`）。`--stage` と `--name` はサブコマンドの前に書く |
 
 削除は確認してから行います。`vpc` / `s3` / `rds` / `dsql` の `destroy` と `container secrets delete-pocket-managed` には `-y` が無く、必ず確認します。標準入力が閉じている（非対話）ときは何も消さずに終了します。
@@ -1111,12 +1112,30 @@ pocket resource cloudfront-waf status --stage=dev
 # CloudFormation YAMLを表示
 pocket resource cloudfront-waf yaml --stage=dev
 
+# pocket.toml の WAF の宣言だけを反映する（--dry-run は差分の表示だけ）
+pocket resource cloudfront-waf update --stage=dev --dry-run
+pocket resource cloudfront-waf update --stage=dev
+
 # WAFリソースの削除（waf 宣言が残っている cloudfront の全部）
 pocket resource cloudfront-waf destroy --stage=dev
 
 # cloudfront 名を指定して削除（pocket.toml の waf 宣言を消した後でも使える）
 pocket resource cloudfront-waf destroy --stage=dev --name=web
 ```
+
+`update` は、`[cloudfront.<name>.waf]` の宣言の全体（`allow_rules` / `rate_limits` /
+`managed_rule_groups` / `enable_ip_set`）を WAF の stack に反映します。Lambda・CloudFront・S3 には
+触れません。`allow_rules` のトークンを切り替える手順は
+[設定ガイドの「トークンの切り替え」](configuration.md#waf-token-rotation) を参照してください。
+
+- 反映の前に、deploy 済みの template との行の差分と、作る・消す secret の名前を表示します（確認の
+  質問はしません）。secret の値は表示しません。`--dry-run` は、表示だけで終わります
+- `allow_rules` の `header` に足した secret は、無いときだけ作ります。宣言から外した secret は、
+  WAF の更新が済んだ後に消します（他の cloudfront の WAF がまだ使っている値は残します）。
+  WAF の `header` 以外の secret には触れません
+- WAF の stack がまだ無いとき・更新中・失敗した状態のときは、どの対象にも書かずに止まります。最初の
+  作成は `pocket deploy` で行ってください（WebACL を CloudFront に付けるのは deploy です）
+- 更新に失敗したときは、宣言から外した secret を消しません。原因を直して、同じコマンドを再実行できます
 
 WAF を外すときは、先に `[cloudfront.<name>.waf]` を消して deploy し、その後で `--name` を付けて
 `destroy` を実行します（[設定ガイドの「WAF を外す」](configuration.md#waf_1) 参照）。WebACL が

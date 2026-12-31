@@ -1965,6 +1965,42 @@ curl -H "x-pocket-waf-allow: $SECRET" https://example.com/api/smoke/health
     値が見える点は origin verify の origin custom header と同じ
     exposure class です。
 
+#### トークンの切り替え {#waf-token-rotation}
+
+`header` の secret をトークンとしてアプリに入れて配布している場合などに、WAF の宣言だけを反映して
+切り替えられます。Lambda などの deploy は要りません。
+
+```toml
+[prod.cloudfront.web.waf]
+allow_rules = [
+    { path = "/api/*", header = "APP_TOKEN_G2" },  # 配布済みのアプリが使っている
+    { path = "/api/*", header = "APP_TOKEN_G3" },  # 次に配布するアプリに入れる
+]
+```
+
+1. `allow_rules` に新しいキー名の rule を足す。**配布済みのアプリが使っている key は残し**、それより古い
+   key の rule だけを外す
+2. 差分と、作る・消す secret の名前を確かめる
+
+    ```bash
+    pocket resource cloudfront-waf update --stage prod --name web --dry-run
+    ```
+
+3. 反映する（足した key の値が作られ、外した key の値が消えます。残した key の値は変わりません）
+
+    ```bash
+    pocket resource cloudfront-waf update --stage prod --name web
+    ```
+
+4. 新しい key の値を secret store から読み（[allow_rules](#allow_rules) の例を参照）、アプリに入れて配布する
+
+- 反映するのは **WAF の宣言の全体**です。`rate_limits` などに反映していない変更があれば、一緒に反映
+  されます。`enable_ip_set = false` に変えて反映すると、IPSet が登録済みの IP ごと消えます（deploy と
+  同じです）。変えなければ、登録済みの IP は変わりません
+- 動いている Lambda の環境変数は、次の deploy まで変わりません。外した key について、Python の runtime が
+  「managed 定義にありません」と警告することもありますが、次の deploy で消えます
+- WAF の stack がまだ無いときは反映できません。先に `pocket deploy` してください
+
 #### rate_limits
 
 送信元 IP ごとのレートリミット（AWS WAF の rate-based rule）を宣言します。
@@ -2012,7 +2048,7 @@ rate_limits = [
   ルールでは数えません（path の一部を正規化せずにデータとして受け取るアプリで差が出ます）。確実に止めたい場合は、`path` の無い全体のルールを
   `action = "block"` で併せて置いてください（書き方に関わらず、すべてのリクエストを数えます）
 - `rate_limits` / `allow_rules` を変えたときや、pocket の版上げで WAF の定義が変わったときは、
-  次の deploy で WAF の stack が更新されます。`rate_limits` のルールの定義が変わると、
+  次の deploy か `pocket resource cloudfront-waf update` で WAF の stack が更新されます。`rate_limits` のルールの定義が変わると、
   それまでの集計はリセットされます
 - 集計キーは送信元 IP 固定です。CloudFront 配下では WAF が見る IP が viewer の
   IP なので、X-Forwarded-For の設定は不要です
@@ -2049,8 +2085,8 @@ request は変わりません。WebACL に WAF のログや Security Lake を自
   見えます（[allow_rules](#allow_rules) の注記を参照）
 - この置き換えの無い版（0.53.1 以前）から上げると、次の deploy で WAF の stack が 1 回更新されます
 - 上げる前に読まれた値は、上げた後も有効です。見られた心配があるときは作り直してください。
-  `allow_rules` の secret は、`header` のキー名を変えて deploy すると新しい値になります
-  （呼び手に渡した値も差し替えてください）
+  `allow_rules` の secret は、`header` のキー名を変えて反映すると新しい値になります
+  （[トークンの切り替え](#waf-token-rotation) を参照。呼び手に渡した値も差し替えてください）
 
 #### CLI: `pocket waf ratelimit list`
 

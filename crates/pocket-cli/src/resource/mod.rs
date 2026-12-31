@@ -21,6 +21,7 @@ mod neon;
 mod neon_api;
 mod pyrepr;
 mod vpc;
+mod waf_update;
 mod write;
 #[cfg(test)]
 mod write_tests;
@@ -74,7 +75,7 @@ pub enum ResourceCommand {
     /// CloudFront の WAF (IP set・WebACL)
     CloudfrontWaf {
         #[command(subcommand)]
-        command: EdgeCommand,
+        command: WafCommand,
     },
     /// deploy 済みコンテナイメージの参照情報
     Image {
@@ -412,6 +413,24 @@ pub enum EdgeCommand {
         /// 確認プロンプトをスキップ
         #[arg(long, short = 'y')]
         yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum WafCommand {
+    #[command(flatten)]
+    Edge(EdgeCommand),
+    /// WAF の宣言だけを反映する (Lambda・CloudFront・S3 には触れない)
+    ///
+    /// 差分を表示してから、stack を更新する (確認はしない)。allow_rules の header に足した
+    /// secret を作り、宣言から外した secret を、更新が済んだ後に消す。stack がまだ無いときは
+    /// 作らない (先に `pocket deploy` が要る)
+    Update {
+        #[command(flatten)]
+        target: EdgeTarget,
+        /// 反映せず、差分と、作る・消す secret の名前だけ表示する
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 

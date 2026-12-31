@@ -71,6 +71,32 @@ impl<S: SecretStore> Mediator<'_, S> {
         Ok(())
     }
 
+    /// WAF の allow rule の header secret だけを用意し、共有 store の中身を返す。
+    ///
+    /// `keys` のうち store に無いものだけを作る。[`Self::ensure_pocket_managed_secrets`] と違い、
+    /// 引き継ぎ・削除・他の secret の生成はしない (WAF だけの反映で、動いている Lambda が読む
+    /// secret を変えない)
+    pub async fn ensure_waf_allow_secrets(&self, keys: &[String]) -> Result<ManagedSecrets> {
+        let Some(shared) = self.ctx.secrets.as_ref().filter(|_| !keys.is_empty()) else {
+            return Ok(ManagedSecrets::new());
+        };
+        let mut stored = self.store.read(shared).await?;
+        let before = stored.len();
+        for key in keys {
+            if stored.contains_key(key) {
+                continue;
+            }
+            // 宣言は allow_rules の header から入る。無ければ、template を描く側が止める
+            if let Some(spec) = shared.managed.get(key) {
+                stored.insert(key.clone(), self.generate_secret(spec)?);
+            }
+        }
+        if stored.len() > before {
+            self.store.update(shared, &stored).await?;
+        }
+        Ok(stored)
+    }
+
     /// container と、その container store の view (container 名の昇順)
     fn container_stores(&self) -> Vec<(&ContainerContext, &SecretsContext)> {
         let mut containers: Vec<_> = self.ctx.container.iter().collect();

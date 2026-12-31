@@ -6,7 +6,7 @@ use anyhow::{bail, Result};
 use magic_pocket_settings::context::{CloudFrontContext, Context};
 use magic_pocket_settings::{mask_secret_values, pyjson};
 
-use super::{load, CloudFrontCommand, EdgeCommand, EdgeTarget};
+use super::{load, CloudFrontCommand, EdgeCommand, EdgeTarget, WafCommand};
 use crate::cli_env::CliEnv;
 use crate::stack::ops::ResourceStatus;
 use crate::stack::StackTemplate;
@@ -17,7 +17,7 @@ use crate::status::sink::Sink;
 
 /// edge 系の resource の種類
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     CloudFront,
     Keys,
     Waf,
@@ -25,7 +25,7 @@ enum Kind {
 
 impl Kind {
     /// 対象の cloudfront (Python の `get_cloudfront*_resources`)
-    fn targets<'c>(
+    pub(super) fn targets<'c>(
         self,
         context: &'c Context,
         name: Option<&str>,
@@ -138,8 +138,13 @@ pub async fn run_keys(cli: &CliEnv, command: EdgeCommand, sink: &mut dyn Sink) -
     edge(cli, Kind::Keys, command, sink).await
 }
 
-pub async fn run_waf(cli: &CliEnv, command: EdgeCommand, sink: &mut dyn Sink) -> Result<()> {
-    edge(cli, Kind::Waf, command, sink).await
+pub async fn run_waf(cli: &CliEnv, command: WafCommand, sink: &mut dyn Sink) -> Result<()> {
+    match command {
+        WafCommand::Edge(command) => edge(cli, Kind::Waf, command, sink).await,
+        WafCommand::Update { target, dry_run } => {
+            super::waf_update::waf_update(cli, &target, dry_run, sink).await
+        }
+    }
 }
 
 async fn edge(cli: &CliEnv, kind: Kind, command: EdgeCommand, sink: &mut dyn Sink) -> Result<()> {

@@ -20,6 +20,15 @@
 
 ## [Unreleased]
 
+### Added
+- **`pocket resource cloudfront-waf update`**: `[cloudfront.<name>.waf]` の宣言だけを、stage 全体の deploy を
+  せずに反映します（Lambda・CloudFront・S3 には触れません）。アプリに入れた `allow_rules` のトークンを
+  切り替えるときなどに使えます（[手順](https://worgue.github.io/magic-pocket/guide/configuration/#waf-token-rotation)）。
+  - `--dry-run` で、deploy 済みの template との差分と、作る・消す secret の名前を先に確かめられます。
+  - `allow_rules` の `header` に足した secret を作り、宣言から外した secret を消します。残した secret の値と、
+    IPSet に登録した IP は変わりません（`enable_ip_set = false` に変えたときは、IPSet ごと消えます）。
+  - WAF の stack がまだ無いときは止まります。最初の作成は `pocket deploy` で行ってください。
+
 ### Security
 - **WAF の sampled requests に、秘密のヘッダーの値が残らないようにしました**。`x-pocket-waf-allow`
   （`allow_rules` の `header` の secret）・`authorization`・`cookie` の値を、`wafv2:GetSampledRequests` の

@@ -516,3 +516,380 @@ async fn test_edge_destroy_asks_first() {
         assert_eq!(s3.writes(), Vec::<String>::new());
     }
 }
+
+// ---- cloudfront-waf update ----
+
+/// 項目を差し替えて使う、WAF の宣言が 2 つある project (`header` の key の並びと、web の
+/// `enable_ip_set`)
+struct WafProject {
+    name: &'static str,
+    store: &'static str,
+    web: &'static [&'static str],
+    admin: &'static [&'static str],
+    enable_ip_set: bool,
+}
+
+const G1: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const G2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+
+impl WafProject {
+    fn new(name: &'static str, web: &'static [&'static str]) -> Self {
+        Self {
+            name,
+            store: "ssm",
+            web,
+            admin: &[],
+            enable_ip_set: true,
+        }
+    }
+
+    fn body(&self) -> String {
+        let rules = |keys: &[&str]| {
+            let rules: Vec<String> = keys
+                .iter()
+                .map(|key| format!("{{ path = \"/api/*\", header = \"{key}\" }}"))
+                .collect();
+            rules.join(", ")
+        };
+        format!(
+            r#"
+[s3]
+
+[container.main]
+dockerfile_path = "Dockerfile"
+
+[container.main.handlers.wsgi]
+command = "app.wsgi"
+
+[container.main.secrets]
+store = "{store}"
+
+[container.main.secrets.managed]
+SECRET_KEY = {{ type = "password", options = {{ length = 20 }} }}
+
+[cloudfront.web]
+routes = [{{ is_default = true, origin_path = "/web" }}]
+
+[cloudfront.web.waf]
+enable_ip_set = {enable_ip_set}
+managed_rule_groups = ["AWSManagedRulesCommonRuleSet"]
+allow_rules = [{web}]
+
+[cloudfront.admin]
+routes = [{{ is_default = true, origin_path = "/admin" }}]
+
+[cloudfront.admin.waf]
+allow_rules = [{admin}]
+"#,
+            store = self.store,
+            enable_ip_set = self.enable_ip_set,
+            web = rules(self.web),
+            admin = rules(self.admin),
+        )
+    }
+
+    fn project(&self) -> Project {
+        project(self.name, &self.body())
+    }
+
+    fn stack(&self, cloudfront: &str) -> String {
+        format!("prod-{}-{cloudfront}-waf", self.name)
+    }
+
+    /// この宣言を deploy した後の WAF の stack を置く。本文は GetTemplate が返す形
+    /// (ASCII 以外の文字が `?`) にする
+    fn deployed(&self, values: &[(&str, &str)]) -> FakeCfn {
+        let toml = format!(
+            "[general]\nregion = \"{REGION}\"\nproject_name = \"{}\"\nstages = [\"prod\"]\n{}",
+            self.name,
+            self.body()
+        );
+        let context = crate::stack::testing::context_from_toml(&toml, "prod");
+        let values: BTreeMap<String, String> = values
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect();
+        let cfn = FakeCfn::new();
+        for (_, cf) in context.cloudfront.iter() {
+            let stack = crate::stack::cloudfront::waf_stack(cf, &values).expect("stack");
+            cfn.put(&stack.name, "CREATE_COMPLETE", &stack.template_hash(), &[]);
+            let body: String = stack
+                .body
+                .chars()
+                .map(|c| if c.is_ascii() { c } else { '?' })
+                .collect();
+            cfn.set_body(&stack.name, &body);
+        }
+        cfn
+    }
+}
+
+fn waf_cli(prj: &Project, cfn: &FakeCfn, secrets: &FakeSecrets, rules: &[Rule]) -> CliEnv {
+    let mut all = rules.to_vec();
+    all.extend(cfn.rules());
+    all.extend(secrets.rules());
+    prj.cli(crate::testing::mock_sdk(&all.iter().collect::<Vec<_>>()))
+}
+
+const WAF_UPDATE: [&str; 4] = ["cloudfront-waf", "update", "--stage", "prod"];
+
+/// WAF の secret 2 つと、WAF と関係の無い宣言に無い key を持つ SSM
+fn waf_ssm(name: &str) -> FakeSecrets {
+    let secrets = FakeSecrets::new();
+    secrets.put_ssm(&format!("/prod-{name}-pocket/G1"), G1);
+    secrets.put_ssm(&format!("/prod-{name}-pocket/G2"), G2);
+    secrets.put_ssm(&format!("/prod-{name}-pocket/OTHER"), "other");
+    secrets
+}
+
+fn ssm_keys(secrets: &FakeSecrets, name: &str) -> Vec<String> {
+    let prefix = format!("/prod-{name}-pocket/");
+    let stored = secrets.ssm();
+    stored
+        .keys()
+        .map(|key| key.strip_prefix(&prefix).expect("共有の store").to_string())
+        .collect()
+}
+
+/// トークンの切り替え: G1,G2 → G2,G3
+#[tokio::test(flavor = "multi_thread")]
+async fn test_waf_update_switches_tokens() {
+    let name = "wafsw";
+    let cfn = WafProject::new(name, &["G1", "G2"]).deployed(&[("G1", G1), ("G2", G2)]);
+    let new = WafProject::new(name, &["G2", "G3"]);
+    let (prj, secrets, web) = (new.project(), waf_ssm(name), new.stack("web"));
+    let before = cfn.body(&web);
+
+    // --dry-run は何も書かず、差分と secret の名前だけを出す
+    let mut args = WAF_UPDATE.to_vec();
+    args.push("--dry-run");
+    let out = ok(&waf_cli(&prj, &cfn, &secrets, &[]), &args).await;
+    for message in [
+        "作る secret: G3",
+        "更新の後に消す secret: G1",
+        "allow-1: path=/api/* AND header secret=G3",
+        "[admin]",
+        "差分はありません",
+        "--dry-run のため反映しません",
+    ] {
+        assert!(out.stderr.contains(message), "{message}:\n{}", out.stderr);
+    }
+    let diff: Vec<&str> = out
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with(['-', '+']))
+        .map(|line| line[1..].trim())
+        .collect();
+    assert_eq!(
+        diff,
+        [
+            "SearchString: \"(managed secret G1)\"",
+            "SearchString: \"(managed secret G2)\"",
+            "SearchString: \"(managed secret G2)\"",
+            "SearchString: \"(managed secret G3)\"",
+        ],
+        "{}",
+        out.stdout
+    );
+    assert_eq!(cfn.writes(), Vec::<String>::new());
+    assert_eq!(secrets.writes(), Vec::<String>::new());
+    assert_eq!(cfn.body(&web), before);
+
+    let applied = ok(&waf_cli(&prj, &cfn, &secrets, &[]), &WAF_UPDATE).await;
+    // 更新するのは web の WAF の stack だけ
+    assert_eq!(cfn.writes(), [format!("UpdateStack {web}")]);
+    assert_eq!(ssm_keys(&secrets, name), ["G2", "G3", "OTHER"]);
+    let stored = secrets.ssm();
+    let value = |key: &str| stored[&format!("/prod-{name}-pocket/{key}")].value.clone();
+    assert_eq!(
+        (value("G2").as_str(), value("OTHER").as_str()),
+        (G2, "other")
+    );
+    let g3 = value("G3");
+    assert_eq!(g3.len(), 64);
+    let body = cfn.body(&web).expect("body");
+    assert!(body.contains(G2) && body.contains(&g3) && !body.contains(G1));
+    // secret の値は、どちらの実行の出力にも出ない
+    for out in [&out, &applied] {
+        for secret in [G1, G2, g3.as_str()] {
+            assert!(!out.stdout.contains(secret) && !out.stderr.contains(secret));
+        }
+    }
+
+    // 2 回目は何も書かない
+    cfn.clear_calls();
+    secrets.clear_calls();
+    ok(&waf_cli(&prj, &cfn, &secrets, &[]), &WAF_UPDATE).await;
+    assert_eq!(cfn.writes(), Vec::<String>::new());
+    assert_eq!(secrets.writes(), Vec::<String>::new());
+}
+
+/// Secrets Manager の store でも同じ。`header` 付きの rule が 0 件になっても、外した key を消す
+#[tokio::test(flavor = "multi_thread")]
+async fn test_waf_update_on_secrets_manager() {
+    let sm = |web| WafProject {
+        store: "sm",
+        ..WafProject::new("wafsm", web)
+    };
+    let cfn = sm(&["G1", "G2"]).deployed(&[("G1", G1), ("G2", G2)]);
+    let secrets = FakeSecrets::new();
+    let key = "prod-wafsm-pocket";
+    let entry = |entry: serde_json::Value| serde_json::json!({"prod": {"wafsm": entry}});
+    secrets.put_sm(
+        key,
+        &entry(serde_json::json!({"G1": G1, "G2": G2, "OTHER": "other"})).to_string(),
+    );
+    let stored =
+        || -> serde_json::Value { serde_json::from_str(&secrets.sm()[key].string).expect("json") };
+
+    let prj = sm(&["G2", "G3"]).project();
+    ok(&waf_cli(&prj, &cfn, &secrets, &[]), &WAF_UPDATE).await;
+    let g3 = stored()["prod"]["wafsm"]["G3"].clone();
+    assert_eq!(g3.as_str().map(str::len), Some(64));
+    assert_eq!(
+        stored(),
+        entry(serde_json::json!({"G2": G2, "OTHER": "other", "G3": g3}))
+    );
+
+    let none = sm(&[]);
+    ok(&waf_cli(&none.project(), &cfn, &secrets, &[]), &WAF_UPDATE).await;
+    assert_eq!(stored(), entry(serde_json::json!({"OTHER": "other"})));
+    let body = cfn.body(&none.stack("web")).expect("body");
+    assert!(!body.contains("Name: x-pocket-waf-allow"), "{body}");
+}
+
+/// `--name` は他の stack を更新せず、他の WAF がまだ使っている値を消さない
+#[tokio::test(flavor = "multi_thread")]
+async fn test_waf_update_by_name_keeps_values_used_by_others() {
+    let name = "wafname";
+    let both = |web, admin| WafProject {
+        admin,
+        ..WafProject::new(name, web)
+    };
+    let cfn = both(&["G1"], &["G1"]).deployed(&[("G1", G1)]);
+    let new = both(&["G2"], &["G2"]);
+    let (prj, secrets) = (new.project(), waf_ssm(name));
+    let only = |target| [&WAF_UPDATE[..], &["--name", target]].concat();
+
+    ok(&waf_cli(&prj, &cfn, &secrets, &[]), &only("web")).await;
+    assert_eq!(cfn.writes(), [format!("UpdateStack {}", new.stack("web"))]);
+    assert_eq!(ssm_keys(&secrets, name), ["G1", "G2", "OTHER"]);
+    // 最後に使っていた WAF を更新したときに消す
+    ok(&waf_cli(&prj, &cfn, &secrets, &[]), &only("admin")).await;
+    assert_eq!(ssm_keys(&secrets, name), ["G2", "OTHER"]);
+
+    fail(
+        &waf_cli(&prj, &cfn, &secrets, &[]),
+        &only("nope"),
+        "cloudfront_waf 'nope' is not configured",
+    )
+    .await;
+}
+
+/// 1 件でも更新できない stack があれば、どの対象にも書かない
+#[tokio::test(flavor = "multi_thread")]
+async fn test_waf_update_stops_before_writing() {
+    let name = "wafstop";
+    let new = WafProject::new(name, &["G2", "G3"]);
+    let (prj, admin) = (new.project(), new.stack("admin"));
+    for (status, message) in [
+        (
+            None,
+            "stack がありません。先に `pocket deploy --stage prod`",
+        ),
+        (Some("UPDATE_IN_PROGRESS"), "stack が更新中です"),
+        (Some("ROLLBACK_COMPLETE"), "stack が失敗した状態です"),
+    ] {
+        let cfn = WafProject::new(name, &["G1", "G2"]).deployed(&[("G1", G1), ("G2", G2)]);
+        let secrets = waf_ssm(name);
+        match status {
+            Some(status) => cfn.put(&admin, status, "x", &[]),
+            None => cfn.remove(&admin),
+        }
+        let error = fail(&waf_cli(&prj, &cfn, &secrets, &[]), &WAF_UPDATE, message).await;
+        assert!(error.contains(&format!("admin ({admin})")), "{error}");
+        assert_eq!(cfn.writes(), Vec::<String>::new());
+        assert_eq!(secrets.writes(), Vec::<String>::new());
+    }
+}
+
+/// 更新が rollback されたら secret を消さない。再実行すると最後まで済む
+#[tokio::test(flavor = "multi_thread")]
+async fn test_waf_update_keeps_secrets_when_stack_is_rolled_back() {
+    use aws_sdk_cloudformation::operation::update_stack::UpdateStackOutput;
+
+    let name = "wafroll";
+    let cfn = WafProject::new(name, &["G1", "G2"]).deployed(&[("G1", G1), ("G2", G2)]);
+    let new = WafProject::new(name, &["G2", "G3"]);
+    let (prj, secrets) = (new.project(), waf_ssm(name));
+    // 受け付けたが、stack は元の template のまま (最初の照会より先に rollback が済んだ形)
+    let web = new.stack("web");
+    let rolled_back = mock!(aws_sdk_cloudformation::Client::update_stack)
+        .match_requests(move |request| request.stack_name() == Some(web.as_str()))
+        .then_output(|| UpdateStackOutput::builder().build());
+    let error = fail(
+        &waf_cli(&prj, &cfn, &secrets, std::slice::from_ref(&rolled_back)),
+        &WAF_UPDATE,
+        "更新した template になっていません",
+    )
+    .await;
+    assert!(error.contains("secret は消していません"), "{error}");
+    assert_eq!(rolled_back.num_calls(), 1);
+    assert_eq!(ssm_keys(&secrets, name), ["G1", "G2", "G3", "OTHER"]);
+    let g3 = secrets.ssm()[&format!("/prod-{name}-pocket/G3")].clone();
+
+    ok(&waf_cli(&prj, &cfn, &secrets, &[]), &WAF_UPDATE).await;
+    assert_eq!(ssm_keys(&secrets, name), ["G2", "G3", "OTHER"]);
+    assert_eq!(secrets.ssm()[&format!("/prod-{name}-pocket/G3")], g3);
+}
+
+/// WAF の更新の後に secret を消せなかったときは、残った key と次の手を出す
+#[tokio::test(flavor = "multi_thread")]
+async fn test_waf_update_reports_secret_left_behind() {
+    use aws_sdk_ssm::operation::delete_parameters::DeleteParametersError;
+    use aws_sdk_ssm::types::error::InternalServerError;
+
+    let name = "wafleft";
+    let cfn = WafProject::new(name, &["G1", "G2"]).deployed(&[("G1", G1), ("G2", G2)]);
+    let new = WafProject::new(name, &["G2"]);
+    let secrets = waf_ssm(name);
+    let broken = mock!(aws_sdk_ssm::Client::delete_parameters).then_error(|| {
+        DeleteParametersError::InternalServerError(InternalServerError::builder().build())
+    });
+    let error = fail(
+        &waf_cli(
+            &new.project(),
+            &cfn,
+            &secrets,
+            std::slice::from_ref(&broken),
+        ),
+        &WAF_UPDATE,
+        "使わなくなった secret を消せませんでした (prod-wafleft-pocket): G1",
+    )
+    .await;
+    assert!(error.contains("次の `pocket deploy` が消します"), "{error}");
+    assert!(broken.num_calls() >= 1);
+    assert_eq!(cfn.writes(), [format!("UpdateStack {}", new.stack("web"))]);
+}
+
+/// IPSet ごと消える変更は、差分に出る
+#[tokio::test(flavor = "multi_thread")]
+async fn test_waf_update_dry_run_shows_ip_set_removal() {
+    let cfn = WafProject::new("wafip", &[]).deployed(&[]);
+    let new = WafProject {
+        enable_ip_set: false,
+        ..WafProject::new("wafip", &[])
+    };
+    let args = [&WAF_UPDATE[..], &["--name", "web", "--dry-run"]].concat();
+    let out = ok(
+        &waf_cli(&new.project(), &cfn, &FakeSecrets::new(), &[]),
+        &args,
+    )
+    .await;
+    assert!(
+        out.stdout.contains("-     Type: AWS::WAFv2::IPSet"),
+        "{}",
+        out.stdout
+    );
+    assert_eq!(cfn.writes(), Vec::<String>::new());
+}
