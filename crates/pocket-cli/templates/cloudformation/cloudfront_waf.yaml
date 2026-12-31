@@ -29,6 +29,10 @@ Description: WAFv2 IPSet + WebACL for CloudFront (us-east-1)
 #     エンコード・制御文字) を含む request は allow しない。/<許可した path>/../<別の path>
 #     で別の path が通るのを防ぐ。rate_limits のようにそろえて比べると、
 #     /<別の path>/../<許可した path> が新しく通るので、条件を足すだけにしている
+# - DataProtectionConfig:
+#   - sampled requests に、秘密のヘッダーの値を残さない (REDACTED に置き換える)。
+#     x-pocket-waf-allow は allow_rules の固定ヘッダー名。authorization と cookie は
+#     allow_rules の有無に関わらず届くので、WAF のある全ての構成で伏せる
 
 Resources:
   # {% if waf.enable_ip_set %}
@@ -57,6 +61,15 @@ Resources:
         # {% else %}
         Allow: {}
         # {% endif %}
+      DataProtectionConfig:
+        DataProtections:
+          - Field:
+              FieldType: SINGLE_HEADER
+              FieldKeys:
+                - x-pocket-waf-allow
+                - authorization
+                - cookie
+            Action: SUBSTITUTION
       VisibilityConfig:
         SampledRequestsEnabled: true
         CloudWatchMetricsEnabled: true

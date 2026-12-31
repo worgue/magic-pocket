@@ -2029,6 +2029,26 @@ rate_limits = [
       大量のデータが返る API の数回の呼び出しも止められません
     - 料金はルール 1 件につき月 1 USD です（WebACL 自体は月 5 USD + リクエスト課金）
 
+#### sampled requests に残る値 {#waf-sampled-requests}
+
+AWS WAF は、届いた request の一部を sampled requests として 3 時間残します
+（`wafv2:GetSampledRequests` の権限で読めます）。pocket の WebACL は、次の 3 つのヘッダーの値を
+`REDACTED` に置き換えます。設定は要りません。
+
+- `x-pocket-waf-allow`（[allow_rules](#allow_rules) の `header` の secret）
+- `authorization`
+- `cookie`（cookie の名前は残り、値だけが置き換わります）
+
+path・送信元 IP・他のヘッダー・当たったルールは、そのまま見えます。ルールの一致の判定と、アプリに届く
+request は変わりません。WebACL に WAF のログや Security Lake を自分で足している場合は、そちらでも
+同じ値が置き換わります。
+
+- **アプリ独自の認証ヘッダー（`x-api-key` など）の値は伏せません**。秘密の値は `authorization` か
+  `cookie` に載せてください
+- `allow_rules` の `header` の secret は、`cloudformation:GetTemplate` / `wafv2:GetWebACL` の権限からは
+  見えます（[allow_rules](#allow_rules) の注記を参照）
+- この置き換えの無い版（0.53.1 以前）から上げると、次の deploy で WAF の stack が 1 回更新されます
+
 #### CLI: `pocket waf ratelimit list`
 
 deploy 済みの WebACL から rate rule を読み、ルールごとに **レート超過として

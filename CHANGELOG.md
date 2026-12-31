@@ -18,6 +18,22 @@
 | 0.51 以前 | CloudFront の lambda route がある場合は、`external_roles = true` なら role に権限を足し、`enable_origin_verify = true` でなかったステージで `pocket migrate-origin-verify` を実行する。API Gateway の URL を直接使う handler には `allow_direct = true` を付ける | 0.52.0 |
 | 0.52 以前 | WAF の `rate_limits` の `path` に `//`・`/./`・`/../`・`%` を含む値があれば、正規化した形に直す | 0.53.0 |
 
+## [Unreleased]
+
+### Security
+- **WAF の sampled requests に、秘密のヘッダーの値が残らないようにしました**。`x-pocket-waf-allow`
+  （`allow_rules` の `header` の secret）・`authorization`・`cookie` の値を、`wafv2:GetSampledRequests` の
+  権限を持つ人が読めました。3 つの値は `REDACTED` に置き換わります。設定は要りません。
+  - cookie の名前・path・送信元 IP・他のヘッダーは、今までどおり見えます。ルールの一致の判定と、アプリに
+    届く request は変わりません。
+  - アプリ独自の認証ヘッダー（`x-api-key` など）の値は伏せません。秘密の値は `authorization` か `cookie` に
+    載せてください。
+
+### Changed
+- `[cloudfront.<name>.waf]` のある全ての stage で、次の deploy で WAF の stack が 1 回更新されます（WebACL は
+  作り直されません）。WebACL に WAF のログや Security Lake を自分で足している場合は、そちらでも上の 3 つの値が
+  `REDACTED` に置き換わります。
+
 ## [0.53.1](https://github.com/worgue/magic-pocket/releases/tag/0.53.1) - 2026-12-31
 
 ### Fixed

@@ -84,7 +84,7 @@
       "name": "prod-cf-web-waf",
       "region": "us-east-1",
       "tags": [],
-      "template_hash": "3a5befd84b095760"
+      "template_hash": "46d553a0af6c3875"
     },
     {
       "capabilities": [],
@@ -95,7 +95,7 @@
       "name": "prod-cf-admin-waf",
       "region": "us-east-1",
       "tags": [],
-      "template_hash": "a0bd72d1a35ab1a1"
+      "template_hash": "e68eec54569416c3"
     },
     {
       "capabilities": [],
