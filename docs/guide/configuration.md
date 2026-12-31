@@ -2048,6 +2048,9 @@ request は変わりません。WebACL に WAF のログや Security Lake を自
 - `allow_rules` の `header` の secret は、`cloudformation:GetTemplate` / `wafv2:GetWebACL` の権限からは
   見えます（[allow_rules](#allow_rules) の注記を参照）
 - この置き換えの無い版（0.53.1 以前）から上げると、次の deploy で WAF の stack が 1 回更新されます
+- 上げる前に読まれた値は、上げた後も有効です。見られた心配があるときは作り直してください。
+  `allow_rules` の secret は、`header` のキー名を変えて deploy すると新しい値になります
+  （呼び手に渡した値も差し替えてください）
 
 #### CLI: `pocket waf ratelimit list`
 

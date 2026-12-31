@@ -28,6 +28,8 @@
     届く request は変わりません。
   - アプリ独自の認証ヘッダー（`x-api-key` など）の値は伏せません。秘密の値は `authorization` か `cookie` に
     載せてください。
+  - 上げる前に読まれた値は、上げた後も有効です。見られた心配があるときは作り直してください（`allow_rules` の
+    secret は、`header` のキー名を変えて deploy すると新しい値になります）。
 
 ### Changed
 - `[cloudfront.<name>.waf]` のある全ての stage で、次の deploy で WAF の stack が 1 回更新されます（WebACL は
