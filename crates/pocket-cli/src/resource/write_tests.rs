@@ -523,7 +523,8 @@ async fn test_edge_destroy_asks_first() {
 /// `enable_ip_set`)
 struct WafProject {
     name: &'static str,
-    store: &'static str,
+    /// `None` は `[container.main.secrets]` を書かない
+    store: Option<&'static str>,
     web: &'static [&'static str],
     admin: &'static [&'static str],
     enable_ip_set: bool,
@@ -536,7 +537,7 @@ impl WafProject {
     fn new(name: &'static str, web: &'static [&'static str]) -> Self {
         Self {
             name,
-            store: "ssm",
+            store: Some("ssm"),
             web,
             admin: &[],
             enable_ip_set: true,
@@ -551,6 +552,14 @@ impl WafProject {
                 .collect();
             rules.join(", ")
         };
+        let secrets = match self.store {
+            Some(store) => format!(
+                "[container.main.secrets]\nstore = \"{store}\"\n\n\
+                 [container.main.secrets.managed]\n\
+                 SECRET_KEY = {{ type = \"password\", options = {{ length = 20 }} }}\n"
+            ),
+            None => String::new(),
+        };
         format!(
             r#"
 [s3]
@@ -561,12 +570,7 @@ dockerfile_path = "Dockerfile"
 [container.main.handlers.wsgi]
 command = "app.wsgi"
 
-[container.main.secrets]
-store = "{store}"
-
-[container.main.secrets.managed]
-SECRET_KEY = {{ type = "password", options = {{ length = 20 }} }}
-
+{secrets}
 [cloudfront.web]
 routes = [{{ is_default = true, origin_path = "/web" }}]
 
@@ -581,7 +585,7 @@ routes = [{{ is_default = true, origin_path = "/admin" }}]
 [cloudfront.admin.waf]
 allow_rules = [{admin}]
 "#,
-            store = self.store,
+            secrets = secrets,
             enable_ip_set = self.enable_ip_set,
             web = rules(self.web),
             admin = rules(self.admin),
@@ -696,8 +700,15 @@ async fn test_waf_update_switches_tokens() {
     assert_eq!(cfn.body(&web), before);
 
     let applied = ok(&waf_cli(&prj, &cfn, &secrets, &[]), &WAF_UPDATE).await;
-    // 更新するのは web の WAF の stack だけ
+    // 更新するのは web の WAF の stack だけ。secret は、足した key と外した key だけに書く
     assert_eq!(cfn.writes(), [format!("UpdateStack {web}")]);
+    assert_eq!(
+        secrets.writes(),
+        [
+            format!("PutParameter /prod-{name}-pocket/G3"),
+            format!("DeleteParameters /prod-{name}-pocket/G1"),
+        ]
+    );
     assert_eq!(ssm_keys(&secrets, name), ["G2", "G3", "OTHER"]);
     let stored = secrets.ssm();
     let value = |key: &str| stored[&format!("/prod-{name}-pocket/{key}")].value.clone();
@@ -709,6 +720,12 @@ async fn test_waf_update_switches_tokens() {
     assert_eq!(g3.len(), 64);
     let body = cfn.body(&web).expect("body");
     assert!(body.contains(G2) && body.contains(&g3) && !body.contains(G1));
+    // IPSet の定義は同じ (CloudFormation は IPSet を更新せず、登録済みの IP が残る)
+    let ip_set = |body: &str| {
+        let start = body.find("\n  IPSet:").expect("IPSet");
+        body[start..body.find("\n  WebACL:").expect("WebACL")].to_string()
+    };
+    assert_eq!(ip_set(&body), ip_set(&before.expect("before")));
     // secret の値は、どちらの実行の出力にも出ない
     for out in [&out, &applied] {
         for secret in [G1, G2, g3.as_str()] {
@@ -728,7 +745,7 @@ async fn test_waf_update_switches_tokens() {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_waf_update_on_secrets_manager() {
     let sm = |web| WafProject {
-        store: "sm",
+        store: Some("sm"),
         ..WafProject::new("wafsm", web)
     };
     let cfn = sm(&["G1", "G2"]).deployed(&[("G1", G1), ("G2", G2)]);
@@ -778,12 +795,58 @@ async fn test_waf_update_by_name_keeps_values_used_by_others() {
     ok(&waf_cli(&prj, &cfn, &secrets, &[]), &only("admin")).await;
     assert_eq!(ssm_keys(&secrets, name), ["G2", "OTHER"]);
 
-    fail(
-        &waf_cli(&prj, &cfn, &secrets, &[]),
-        &only("nope"),
-        "cloudfront_waf 'nope' is not configured",
+    for (target, message) in [
+        ("nope", "cloudfront_waf 'nope' is not configured"),
+        ("", "--name が空です"),
+    ] {
+        fail(&waf_cli(&prj, &cfn, &secrets, &[]), &only(target), message).await;
+    }
+}
+
+/// waf 宣言を消して、まだ deploy していない cloudfront の WAF が使っている値も消さない
+#[tokio::test(flavor = "multi_thread")]
+async fn test_waf_update_keeps_values_used_by_undeclared_waf() {
+    let name = "wafundecl";
+    let old = WafProject {
+        admin: &["G1"],
+        ..WafProject::new(name, &["G1"])
+    };
+    let cfn = old.deployed(&[("G1", G1)]);
+    let new = WafProject::new(name, &["G2"]);
+    let body = new.body();
+    let (body, _) = body.split_once("[cloudfront.admin.waf]").expect("admin");
+    let (prj, secrets) = (project(name, body), waf_ssm(name));
+    ok(&waf_cli(&prj, &cfn, &secrets, &[]), &WAF_UPDATE).await;
+    assert_eq!(cfn.writes(), [format!("UpdateStack {}", new.stack("web"))]);
+    assert_eq!(ssm_keys(&secrets, name), ["G1", "G2", "OTHER"]);
+}
+
+/// `[container.main.secrets]` の無い project で最後の `header` を外すと、secret の宣言が
+/// 1 つも無くなる。それでも値を消す
+#[tokio::test(flavor = "multi_thread")]
+async fn test_waf_update_deletes_last_secret_without_declared_secrets() {
+    let bare = |web| WafProject {
+        store: None,
+        ..WafProject::new("wafbare", web)
+    };
+    let cfn = bare(&["G1"]).deployed(&[("G1", G1)]);
+    let secrets = FakeSecrets::new();
+    let key = "prod-wafbare-pocket";
+    let entry = |entry: serde_json::Value| serde_json::json!({"prod": {"wafbare": entry}});
+    secrets.put_sm(key, &entry(serde_json::json!({"G1": G1})).to_string());
+    let out = ok(
+        &waf_cli(&bare(&[]).project(), &cfn, &secrets, &[]),
+        &WAF_UPDATE,
     )
     .await;
+    assert!(
+        out.stderr
+            .contains("使わなくなった secret を消しました (prod-wafbare-pocket): G1"),
+        "{}",
+        out.stderr
+    );
+    let stored: serde_json::Value = serde_json::from_str(&secrets.sm()[key].string).expect("json");
+    assert_eq!(stored, entry(serde_json::json!({})));
 }
 
 /// 1 件でも更新できない stack があれば、どの対象にも書かない
@@ -867,7 +930,7 @@ async fn test_waf_update_reports_secret_left_behind() {
         "使わなくなった secret を消せませんでした (prod-wafleft-pocket): G1",
     )
     .await;
-    assert!(error.contains("次の `pocket deploy` が消します"), "{error}");
+    assert!(error.contains("`pocket deploy` が消します"), "{error}");
     assert!(broken.num_calls() >= 1);
     assert_eq!(cfn.writes(), [format!("UpdateStack {}", new.stack("web"))]);
 }

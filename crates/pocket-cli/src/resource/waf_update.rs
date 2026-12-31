@@ -10,7 +10,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{bail, Context as _, Result};
-use magic_pocket_settings::context::{CloudFrontContext, Context};
+use magic_pocket_settings::context::{CloudFrontContext, Context, SecretsContext};
+use magic_pocket_settings::model::StoreType;
 
 use super::edge::Kind;
 use super::{load, EdgeTarget};
@@ -20,7 +21,7 @@ use crate::deploy::edge::{
     EdgeWaits, EDGE_REGION,
 };
 use crate::deploy::mediator::Mediator;
-use crate::deploy::secret_store::{read_managed, AwsSecretStore, ManagedSecrets, SecretStore};
+use crate::deploy::secret_store::{AwsSecretStore, ManagedSecrets, SecretStore};
 use crate::deploy::stacks::{AwsStacks, Stacks};
 use crate::stack::cloudfront as cf_stack;
 use crate::stack::ops::ResourceStatus;
@@ -38,6 +39,10 @@ pub async fn waf_update(
     sink: &mut dyn Sink,
 ) -> Result<()> {
     let stage = &target.stage.stage;
+    // 省略すると全部が対象になる。変数の渡し忘れで、意図しない WAF まで更新しない
+    if target.name.as_deref() == Some("") {
+        bail!("--name が空です (全部を対象にするときは --name を付けないでください)");
+    }
     let (context, sdk) = load(cli, stage).await?;
     let targets = Kind::Waf.targets(&context, target.name.as_deref())?;
     if targets.is_empty() {
@@ -67,13 +72,15 @@ pub async fn waf_update(
     }
 
     let (stacks, store) = (AwsStacks { sdk: &sdk }, AwsSecretStore::new(sdk.clone()));
-    let stored = match context.secrets.as_ref() {
-        Some(view) => read_managed(&sdk, view, false).await?.unwrap_or_default(),
+    let shared = shared_view(&context);
+    let stored = match &shared {
+        Some(view) => evaluator.managed_secrets(view).await?.unwrap_or_default(),
         None => ManagedSecrets::new(),
     };
-    // 対象でない cloudfront の WAF が使っている secret を消さないように、全部を読む
+    // 対象でない WAF が使っている secret を消さないように、全部の cloudfront の分を読む
+    // (waf 宣言を消した後も、deploy するまでは WebACL が付いたまま)
     let mut bodies = BTreeMap::new();
-    for (_, cf) in context.cloudfront.iter().filter(|(_, cf)| cf.waf.is_some()) {
+    for (_, cf) in context.cloudfront.iter() {
         let name = cf_stack::waf_stack_name(cf);
         if let Some(body) = stacks.template(EDGE_REGION, &name).await? {
             bodies.insert(name, body);
@@ -113,7 +120,7 @@ pub async fn waf_update(
             )
         })?;
         sink.success(&format!("cloudfront '{name}' の WAF を更新しました"));
-        if let Some(view) = context.secrets.as_ref().filter(|_| !plan.delete.is_empty()) {
+        if let Some(view) = shared.as_ref().filter(|_| !plan.delete.is_empty()) {
             let keys = join(&plan.delete);
             store
                 .delete_keys(view, &plan.delete)
@@ -121,7 +128,7 @@ pub async fn waf_update(
                 .with_context(|| {
                     format!(
                         "WAF は更新しましたが、使わなくなった secret を消せませんでした ({}): {keys}\n\
-                         どの WAF でも使われていない値です。次の `pocket deploy` が消します",
+                         どの WAF でも使われていない値です。次に container を更新する `pocket deploy` が消します",
                         view.pocket_key
                     )
                 })?;
@@ -132,6 +139,31 @@ pub async fn waf_update(
         }
     }
     Ok(())
+}
+
+/// 共有 store の view。
+///
+/// 最後の `header` を外して secret の宣言が 1 つも無くなった project では、Context に view が無い。
+/// `[container.<name>.secrets]` が無ければ store と名前は既定なので、それで組む (残った値を消すため)
+fn shared_view(context: &Context) -> Option<SecretsContext> {
+    if context.secrets.is_some() {
+        return context.secrets.clone();
+    }
+    let general = context.general.as_ref()?;
+    let (stage, project) = (&context.stage, &context.project_name);
+    Some(SecretsContext {
+        store: StoreType::default(),
+        managed: Default::default(),
+        user: Default::default(),
+        extra_resources: Vec::new(),
+        require_list_secrets: false,
+        region: general.region.clone(),
+        pocket_key: format!("{stage}-{project}-{}", general.namespace),
+        stage: stage.clone(),
+        project_name: project.clone(),
+        allowed_sm_resources: Vec::new(),
+        allowed_ssm_resources: Vec::new(),
+    })
 }
 
 /// 更新できない状態なら、その理由と次の手
@@ -164,7 +196,7 @@ struct Plan<'c> {
 
 /// 対象を順に反映したときの差分と、作る・消す secret を決める (AWS は呼ばない)。
 ///
-/// `bodies` は、waf 宣言のある全 cloudfront の deploy 済みの template (stack 名 → 本文)
+/// `bodies` は、全 cloudfront の deploy 済みの WAF の template (stack 名 → 本文)
 fn plan<'c>(
     context: &Context,
     targets: Vec<(&'c CloudFrontContext, ResourceStatus)>,

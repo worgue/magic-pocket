@@ -84,7 +84,10 @@ impl<'a> AwsEvaluator<'a> {
     // ---- pocket managed secret ----
 
     /// store view の managed secret を読む (読むだけ。無ければ `None`)
-    async fn managed_secrets(&mut self, view: &SecretsContext) -> Result<Option<ManagedSecrets>> {
+    pub(crate) async fn managed_secrets(
+        &mut self,
+        view: &SecretsContext,
+    ) -> Result<Option<ManagedSecrets>> {
         if let Some(found) = self.secrets.get(&view.pocket_key) {
             return Ok(found.clone());
         }

@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 
 use anyhow::{anyhow, bail, Result};
 use magic_pocket_settings::context::{ContainerContext, Context, SecretsContext};
-use magic_pocket_settings::model::{ManagedSecretSpec, ManagedSecretType};
+use magic_pocket_settings::model::{ManagedSecretSpec, ManagedSecretType, StoreType};
 use serde::Serialize;
 use serde_json::Value as Json;
 
@@ -81,19 +81,26 @@ impl<S: SecretStore> Mediator<'_, S> {
             return Ok(ManagedSecrets::new());
         };
         let mut stored = self.store.read(shared).await?;
-        let before = stored.len();
+        let mut generated = ManagedSecrets::new();
         for key in keys {
             if stored.contains_key(key) {
                 continue;
             }
             // 宣言は allow_rules の header から入る。無ければ、template を描く側が止める
             if let Some(spec) = shared.managed.get(key) {
-                stored.insert(key.clone(), self.generate_secret(spec)?);
+                generated.insert(key.clone(), self.generate_secret(spec)?);
             }
         }
-        if stored.len() > before {
-            self.store.update(shared, &stored).await?;
+        if generated.is_empty() {
+            return Ok(stored);
         }
+        stored.extend(generated.clone());
+        // SM は entry の全置換なので全部を、SSM は渡した key の上書きなので作ったものだけを渡す
+        let written = match shared.store {
+            StoreType::Sm => &stored,
+            StoreType::Ssm => &generated,
+        };
+        self.store.update(shared, written).await?;
         Ok(stored)
     }
 

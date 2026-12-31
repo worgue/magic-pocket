@@ -1997,8 +1997,9 @@ allow_rules = [
 - 反映するのは **WAF の宣言の全体**です。`rate_limits` などに反映していない変更があれば、一緒に反映
   されます。`enable_ip_set = false` に変えて反映すると、IPSet が登録済みの IP ごと消えます（deploy と
   同じです）。変えなければ、登録済みの IP は変わりません
-- 動いている Lambda の環境変数は、次の deploy まで変わりません。外した key について、Python の runtime が
-  「managed 定義にありません」と警告することもありますが、次の deploy で消えます
+- managed secret は、動いている Lambda の環境変数にも入っています。次の deploy までの間、起動済みの
+  Lambda には外した key が残り、新しく起動した Lambda には入りません。足した key はどちらにも入らず、
+  Python の runtime は起動時に「managed 定義にありません」と警告します（次の deploy で出なくなります）
 - WAF の stack がまだ無いときは反映できません。先に `pocket deploy` してください
 
 #### rate_limits
