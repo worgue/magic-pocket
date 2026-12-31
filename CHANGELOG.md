@@ -18,6 +18,13 @@
 | 0.51 以前 | CloudFront の lambda route がある場合は、`external_roles = true` なら role に権限を足し、`enable_origin_verify = true` でなかったステージで `pocket migrate-origin-verify` を実行する。API Gateway の URL を直接使う handler には `allow_direct = true` を付ける | 0.52.0 |
 | 0.52 以前 | WAF の `rate_limits` の `path` に `//`・`/./`・`/../`・`%` を含む値があれば、正規化した形に直す | 0.53.0 |
 
+## [Unreleased]
+
+### Fixed
+- **`[inbound]` のあるステージで、`pocket deploy` / `pocket promote` がリソースの反映を終えた後に
+  `sesv2 get_email_identity` のエラーで終了する不具合を直しました**。カスタムの MAIL FROM を設定していない
+  ドメインで起きていました（0.50.0 以降の CLI）。`pocket resource inbound ... status` も同じ原因で失敗していました。
+
 ## [0.53.0](https://github.com/worgue/magic-pocket/releases/tag/0.53.0) - 2026-12-25
 
 ### Added

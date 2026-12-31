@@ -60,6 +60,23 @@ fn mock_sdk_with(mode: RuleMode, rules: &[&Rule], endpoint: Option<&str>) -> Sdk
     Sdk::mocked(config, SharedInterceptor::new(interceptor))
 }
 
+/// SDK の本物の HTTP の経路で `endpoint` ([`http::HttpRecorder`] の url) を呼ぶ [`Sdk`]
+/// (rule を載せない)。
+///
+/// rule の応答は SDK の型を組み立てて返すので、応答の本文の読み取りを通らない。本文の読み方を
+/// 確かめるテストに使う
+pub fn http_sdk(endpoint: &str) -> Sdk {
+    let config = SdkConfig::builder()
+        .behavior_version(BehaviorVersion::latest())
+        .region(Region::new(REGION))
+        .credentials_provider(SharedCredentialsProvider::new(Credentials::new(
+            "AKIDTEST", "secret", None, None, "test",
+        )))
+        .endpoint_url(endpoint)
+        .build();
+    Sdk::from_config(config, false)
+}
+
 /// `cwd` で実行した、環境変数 `vars` の [`CliEnv`]
 pub fn cli_env(cwd: &Path, vars: &[(&str, &str)], sdk: Sdk) -> CliEnv {
     let vars: BTreeMap<String, String> = vars

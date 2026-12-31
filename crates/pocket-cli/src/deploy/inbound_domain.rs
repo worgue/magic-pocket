@@ -8,6 +8,8 @@
 use std::time::Instant;
 
 use anyhow::{bail, Context as _, Result};
+use aws_sdk_sesv2::error::SdkError;
+use aws_sdk_sesv2::operation::get_email_identity::GetEmailIdentityError;
 use magic_pocket_settings::context::{Context, HostedZone, InboundDomainContext};
 use serde_json::Value as Json;
 
@@ -272,6 +274,23 @@ pub async fn cleanup_unused_inbound_domains(
     Ok(())
 }
 
+/// SDK が読めなかった成功の応答から取り出した `VerificationStatus`。
+///
+/// カスタムの MAIL FROM が無い identity では、SES は `MailFromAttributes` の
+/// `MailFromDomainStatus` を null で返す。SDK はこれを必須として扱い、応答全体を error にする
+/// (aws-sdk-sesv2 1.156.0 でも同じ)。使うのは検証の状態だけなので、生の応答から読む
+fn unparsed_verification_status(error: &SdkError<GetEmailIdentityError>) -> Option<String> {
+    let SdkError::ResponseError(unparsed) = error else {
+        return None;
+    };
+    let response = unparsed.raw();
+    if !response.status().is_success() {
+        return None;
+    }
+    let body: Json = serde_json::from_slice(response.body().bytes()?).ok()?;
+    Some(body["VerificationStatus"].as_str()?.to_string())
+}
+
 /// AWS に対する [`InboundDomainAws`]
 pub struct AwsInboundDomain<'a> {
     pub sdk: &'a Sdk,
@@ -290,7 +309,10 @@ impl InboundDomainAws for AwsInboundDomain<'_> {
                 .verification_status()
                 .map(|status| status.as_str().to_string())),
             Err(e) if has_code(&e, &["NotFoundException"]) => Ok(None),
-            Err(e) => Err(sdk_error("sesv2 get_email_identity", &e)),
+            Err(e) => match unparsed_verification_status(&e) {
+                Some(status) => Ok(Some(status)),
+                None => Err(sdk_error("sesv2 get_email_identity", &e)),
+            },
         }
     }
 
@@ -340,6 +362,53 @@ mod tests {
     use crate::deploy::stacks::fake::FakeStacks;
     use crate::stack::testing::vector_context;
     use crate::status::sink::{Recorded, Stream, Style};
+    use crate::testing::http::HttpRecorder;
+    use crate::testing::{http_sdk, REGION};
+
+    /// `body` を返す SES に対する `verification_status` の結果
+    async fn verification_status_of(body: &'static str) -> Result<Option<String>> {
+        let ses = HttpRecorder::start(200, body);
+        let sdk = http_sdk(&ses.url);
+        let status = AwsInboundDomain { sdk: &sdk }
+            .verification_status(REGION, "mail.example.com")
+            .await;
+        let requests = ses.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, "GET");
+        assert_eq!(requests[0].path, "/v2/email/identities/mail.example.com");
+        status
+    }
+
+    /// カスタムの MAIL FROM が無い identity では、実 AWS は `MailFromDomainStatus` を null で返す。
+    /// SDK はこれを必須として扱って応答全体を読めないが、検証の状態は読める
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_verification_status_without_custom_mail_from() {
+        let status = verification_status_of(
+            r#"{"DkimAttributes":{"SigningEnabled":true,"Status":"SUCCESS","Tokens":["a","b","c"]},
+                "FeedbackForwardingStatus":true,"IdentityType":"DOMAIN",
+                "MailFromAttributes":{"BehaviorOnMxFailure":"USE_DEFAULT_VALUE",
+                "MailFromDomain":null,"MailFromDomainStatus":null},
+                "Policies":{},"Tags":[],"VerificationStatus":"SUCCESS",
+                "VerifiedForSendingStatus":true}"#,
+        )
+        .await;
+        assert_eq!(status.unwrap().as_deref(), Some("SUCCESS"));
+    }
+
+    /// 検証の状態も読めない応答は、SDK の error のまま返す
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_verification_status_rejects_unreadable_response() {
+        for body in [
+            "<html>proxy</html>",
+            r#"{"MailFromAttributes":{"MailFromDomainStatus":null}}"#,
+        ] {
+            let error = verification_status_of(body).await.unwrap_err();
+            assert!(
+                error.to_string().starts_with("sesv2 get_email_identity: "),
+                "{error}"
+            );
+        }
+    }
 
     fn context() -> Context {
         vector_context("example/example-dsql.sandbox")
