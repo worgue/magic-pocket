@@ -33,7 +33,7 @@ from .utils import (
 # origin verify 用 managed secret の予約キー。Lambda runtime env 名にも
 # なる (string secret はキー名がそのまま env 名)。pocket.django.origin_verify の
 # ORIGIN_VERIFY_SECRET_ENV と一致させること。
-ORIGIN_VERIFY_SECRET_KEY = "POCKET_ORIGIN_VERIFY_SECRET"  # noqa: S105 secret 値ではなくキー/env 名
+ORIGIN_VERIFY_SECRET_KEY = settings.ORIGIN_VERIFY_SECRET_KEY
 
 
 # stored user secret 名の正準導出は公開 API (pocket.naming) に一元化した。

@@ -16,15 +16,13 @@ use super::{
     S3CorsContext, S3LifecycleRuleContext, ScheduleEntryContext, SchedulerContext, SecretsContext,
     SesContext, SqsContext, SqsDeadLetterAlertContext, TiDbContext, VpcContext,
 };
-use crate::model::cloudfront::camel_logical_name;
+use crate::model::cloudfront::{camel_logical_name, ORIGIN_VERIFY_SECRET_KEY};
 use crate::model::{
     Backup, CloudFront, Container, LambdaHandler, ManagedSecretSpec, ManagedSecretType, OneOrMany,
     Route, RouteType, SchedulerKind, Secrets, Settings, StoreType, UserSecretSpec, Versioning,
 };
 use crate::types::{FormatStr, OrderedMap, StrOrInt};
 
-/// origin verify 用 managed secret の予約キー
-const ORIGIN_VERIFY_SECRET_KEY: &str = "POCKET_ORIGIN_VERIFY_SECRET";
 /// `pocket.naming.DSQL_ENDPOINT`
 const DSQL_ENDPOINT: &str = "dsql_endpoint";
 

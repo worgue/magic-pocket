@@ -370,6 +370,9 @@ fn validate_waf_path(path: &str, field: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// origin verify の managed secret のキー名 (Python の `ORIGIN_VERIFY_SECRET_KEY`)
+pub(crate) const ORIGIN_VERIFY_SECRET_KEY: &str = "POCKET_ORIGIN_VERIFY_SECRET";
+
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CloudFrontWafAllowRule {
@@ -394,6 +397,16 @@ impl CloudFrontWafAllowRule {
         if let Some(p) = &self.path {
             validate_waf_path(p, "allow_rules")
                 .map_err(|m| SettingsError::value(path.to_vec(), m))?;
+        }
+        // 同じキーにすると、呼び手に配るトークンが origin verify の secret と同じ値になる
+        if self.header.as_deref() == Some(ORIGIN_VERIFY_SECRET_KEY) {
+            return Err(SettingsError::value(
+                path.to_vec(),
+                format!(
+                    "allow_rules: header に '{ORIGIN_VERIFY_SECRET_KEY}' は使えません \
+                     (origin verify の secret のキー名です)。別のキー名を使ってください。"
+                ),
+            ));
         }
         Ok(())
     }

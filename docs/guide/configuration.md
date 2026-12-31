@@ -1939,6 +1939,8 @@ header = "SMOKE_ALLOW_SECRET"
 - `header` の secret は **toml に値を書かず**、pocket が自動生成して
   SSM に保存します ([origin verify](#origin-verify) の `POCKET_ORIGIN_VERIFY_SECRET` と
   同じ managed secret 経路)。ヘッダ名は `x-pocket-waf-allow` 固定です
+- `header` に `POCKET_ORIGIN_VERIFY_SECRET` は書けません（origin verify の secret と同じ値を
+  呼び手に配ることになるため）
 - `header` を使う場合は `[container.main]` が必要です (secret の保存先のため)
 - allow_rules は **WAF を弱める宣言**なので、deploy のたびに一覧が表示されます。
   `pocket settings --stage=<stage>` の出力でも確認できます

@@ -1,0 +1,17 @@
+{
+  "context": {
+    "env": {},
+    "project_name_fallback": "vector-prj"
+  },
+  "input": "tests/data/toml_errors/waf_header_origin_verify_key.toml",
+  "kind": "Value",
+  "message": "allow_rules: header に 'POCKET_ORIGIN_VERIFY_SECRET' は使えません (origin verify の secret のキー名です)。別のキー名を使ってください。",
+  "path": [
+    "cloudfront",
+    "web",
+    "waf",
+    "allow_rules",
+    0
+  ],
+  "stage": "dev"
+}

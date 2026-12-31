@@ -1393,6 +1393,12 @@ def validate_waf_path(path: str, field: str) -> str:
     return path
 
 
+# origin verify 用 managed secret の予約キー。Lambda runtime env 名にも
+# なる (string secret はキー名がそのまま env 名)。pocket.django.origin_verify の
+# ORIGIN_VERIFY_SECRET_ENV と一致させること。
+ORIGIN_VERIFY_SECRET_KEY = "POCKET_ORIGIN_VERIFY_SECRET"  # noqa: S105 secret 値ではなくキー/env 名
+
+
 class CloudFrontWafAllowRule(BaseModel):
     """WAF の他ルールより先に評価される allow ルールの宣言。
 
@@ -1420,6 +1426,13 @@ class CloudFrontWafAllowRule(BaseModel):
             )
         if self.path is not None:
             validate_waf_path(self.path, "allow_rules")
+        # 同じキーにすると、呼び手に配るトークンが origin verify の secret と
+        # 同じ値になり、CloudFront を通さない直接の request が検証を通ってしまう
+        if self.header == ORIGIN_VERIFY_SECRET_KEY:
+            raise ValueError(
+                f"allow_rules: header に '{ORIGIN_VERIFY_SECRET_KEY}' は使えません "
+                f"(origin verify の secret のキー名です)。別のキー名を使ってください。"
+            )
         return self
 
 
